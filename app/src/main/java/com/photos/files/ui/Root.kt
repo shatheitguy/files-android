@@ -44,6 +44,7 @@ import com.photos.files.data.FileStore
 import com.photos.files.data.TagColor
 import com.photos.files.data.kindLabel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -150,6 +151,7 @@ fun FilesRoot(store: FileStore) {
                             action = r.mode.verb,
                             exclude = r.paths,
                             onCancel = { app.close(e) },
+                            onCloud = { d -> app.sendToCloud(r.paths, d) { app.close(e); app.clearSelection() } },
                         ) { dest ->
                             app.moveOrCopy(r.mode, r.paths, dest) { app.close(e); app.clearSelection() }
                         }
@@ -270,6 +272,7 @@ private fun Dialogs() {
         NameDialog("New Folder", "untitled folder", "Create", onDismiss = { app.newFolderIn = null }) { app.newFolder(dir, it) }
     }
     app.infoItem?.let { InfoSheet(it) { app.infoItem = null } }
+    imageToolTarget?.let { (item, tool) -> ImageToolSheet(item, tool) { imageToolTarget = null } }
     app.tagTargets?.let { TagSheet(it) { app.tagTargets = null } }
     if (app.connectServer) ConnectServerDialog { app.connectServer = false }
 }
@@ -302,6 +305,7 @@ private fun InfoSheet(item: FileItem, onDismiss: () -> Unit) {
                 InfoRow("Where", File(item.path).parent?.removePrefix(store.root)?.ifEmpty { "/" }?.let { "${store.deviceName}$it" } ?: "")
                 InfoRow("Modified", Fmt.full(item.modified), last = true)
             }
+            if (item.isEditableImage()) ImageMetadataSection(item) { onDismiss() }
             val tags = store.tagsOf(item.path)
             if (tags.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
@@ -362,24 +366,52 @@ private fun TagSheet(paths: List<String>, onDismiss: () -> Unit) {
 // ---------- Destination picker (Move / Copy / Save to Files) ----------
 
 @Composable
-fun PickerScreen(title: String, action: String, exclude: List<String> = emptyList(), onCancel: () -> Unit, onPick: (String) -> Unit) {
+fun PickerScreen(
+    title: String, action: String, exclude: List<String> = emptyList(), onCancel: () -> Unit,
+    onCloud: ((com.photos.files.data.CloudDrive) -> Unit)? = null, onPick: (String) -> Unit,
+) {
     val store = LocalFileStore.current
     val c = LocalIos.current
+    val ctx = LocalContext.current
+    val smb = remember { com.photos.files.data.SmbStore.get(ctx) }
+    val clouds = rememberCloudDrives()
     val stack = remember { mutableStateListOf<String>() }
     val current = stack.lastOrNull()
+    val server = current?.let { com.photos.files.data.SmbStore.parseDest(it) }
     var folders by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     var newFolder by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(current, reload, store.version) {
-        folders = if (current == null) emptyList()
-        else withContext(Dispatchers.IO) { store.list(current).filter { it.isDir && it.path !in exclude } }
+        error = null
+        folders = when {
+            current == null -> emptyList()
+            server != null -> {
+                val s = smb.byId(server.first)
+                loading = true
+                val r = if (s == null) Result.failure(Exception("That server is no longer set up."))
+                else runCatching { smb.list(s, server.second) }
+                loading = false
+                r.onFailure { error = it.message ?: "Couldn't reach the server." }
+                r.getOrDefault(emptyList()).filter { it.isDir }.map {
+                    FileItem(com.photos.files.data.SmbStore.dest(server.first, it.path), it.name, true, 0, it.modified)
+                }
+            }
+            else -> withContext(Dispatchers.IO) { store.list(current).filter { it.isDir && it.path !in exclude } }
+        }
+    }
+    fun nameOf(p: String): String {
+        val d = com.photos.files.data.SmbStore.parseDest(p) ?: return store.displayName(p)
+        val path = d.second.trimEnd('/')
+        return if (path.isEmpty()) smb.byId(d.first)?.title ?: "Server" else path.substringAfterLast('/')
     }
     BackHandler { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) else onCancel() }
     Box(Modifier.fillMaxSize().background(if (c.dark) c.bg else c.grouped).blockTouches()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 0.dp, bottom = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             item {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 62.dp, bottom = 12.dp)) {
-                    Text(current?.let { store.displayName(it) } ?: "Choose a Folder", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = c.label, maxLines = 2)
+                    Text(current?.let { nameOf(it) } ?: "Choose a Folder", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = c.label, maxLines = 2)
                     Text(title, fontSize = 14.sp, color = c.secondary)
                 }
             }
@@ -397,11 +429,45 @@ fun PickerScreen(title: String, action: String, exclude: List<String> = emptyLis
                         }
                     }
                 }
+                val servers = smb.servers
+                if (servers.isNotEmpty()) {
+                    item { SectionTitle("Shared") }
+                    item {
+                        GroupCard {
+                            servers.forEachIndexed { i, s ->
+                                GroupRow(
+                                    icon = { Icon(IosIcons.Server, null, tint = c.label, modifier = Modifier.size(24.dp)) },
+                                    title = s.title, detail = if (s.guest) "Guest" else s.user, last = i == servers.lastIndex,
+                                ) { stack += com.photos.files.data.SmbStore.dest(s.id, "") }
+                            }
+                        }
+                    }
+                }
+                if (onCloud != null && clouds.isNotEmpty()) {
+                    item { SectionTitle("Cloud") }
+                    item {
+                        GroupCard {
+                            clouds.forEachIndexed { i, d ->
+                                GroupRow(icon = { CloudIcon(d) }, title = d.title, last = i == clouds.lastIndex) { onCloud(d) }
+                            }
+                        }
+                    }
+                    item {
+                        Text(
+                            "Files are handed to the cloud app, where you choose the folder to upload to.",
+                            fontSize = 13.sp, color = c.secondary,
+                            modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             } else {
                 item {
                     GroupCard {
-                        if (folders.isEmpty()) {
-                            Text("No folders here", fontSize = 15.sp, color = c.secondary, modifier = Modifier.padding(16.dp))
+                        val err = error
+                        when {
+                            err != null -> Text(err, fontSize = 15.sp, color = c.secondary, modifier = Modifier.padding(16.dp))
+                            loading && folders.isEmpty() -> Text("Loading…", fontSize = 15.sp, color = c.secondary, modifier = Modifier.padding(16.dp))
+                            folders.isEmpty() -> Text("No folders here", fontSize = 15.sp, color = c.secondary, modifier = Modifier.padding(16.dp))
                         }
                         folders.forEachIndexed { i, f ->
                             GroupRow(
@@ -416,7 +482,7 @@ fun PickerScreen(title: String, action: String, exclude: List<String> = emptyLis
         ScreenTopBar(title, false, onBack = if (stack.isNotEmpty()) ({ stack.removeAt(stack.lastIndex) }) else null) {
             GlassPill("Cancel") { onCancel() }
         }
-        if (current != null) {
+        if (current != null && error == null && !loading) {
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -434,10 +500,19 @@ fun PickerScreen(title: String, action: String, exclude: List<String> = emptyLis
     }
     if (newFolder && current != null) {
         val app = LocalApp.current
+        val scope = rememberCoroutineScope()
         NameDialog("New Folder", "untitled folder", "Create", onDismiss = { newFolder = false }) { name ->
             newFolder = false
-            app.newFolder(current, name)
-            reload++
+            if (server != null) {
+                val s = smb.byId(server.first)
+                if (s != null) scope.launch {
+                    runCatching { smb.mkdir(s, server.second, name) }.onFailure { app.toast(it.message ?: "Couldn't create the folder.") }
+                    reload++
+                }
+            } else {
+                app.newFolder(current, name)
+                reload++
+            }
         }
     }
 }

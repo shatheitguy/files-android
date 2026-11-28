@@ -212,6 +212,7 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
             (item.kind == FileKind.Text || item.kind == FileKind.Code) && item.size < 2_000_000 -> push(Route.QuickLook(item.path))
             item.kind == FileKind.Image || item.kind == FileKind.Video -> openMedia(item)
             item.ext == "pdf" -> com.photos.files.PdfActivity.open(ctx, item.path)
+            item.ext.lowercase() in com.photos.files.data.OfficeFiles.allExt -> com.photos.files.OfficeActivity.open(ctx, item.path)
             item.kind == FileKind.App -> launchView(uriFor(item.path), "application/vnd.android.package-archive", null)
             else -> launchView(uriFor(item.path), item.mime, null)
         }
@@ -241,8 +242,9 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
         }
     }
 
-    fun share(paths: List<String>) {
+    fun share(paths: List<String>, clean: Boolean = true) {
         if (paths.isEmpty()) return
+        if (clean && shareClean(paths) { share(it, clean = false) }) return
         val files = paths.map { File(it) }
         if (files.any { it.isDirectory }) { toast("Folders can't be shared. Compress them first."); return }
         val uris = ArrayList(paths.map { uriFor(it) })
@@ -253,6 +255,19 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
         send.type = type
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
+    }
+
+    /** Hands files to a cloud app (Nextcloud, Drive, OneDrive…) so it can upload them into a folder you choose there. */
+    fun sendToCloud(paths: List<String>, d: com.photos.files.data.CloudDrive, after: () -> Unit = {}) {
+        val files = paths.map { File(it) }
+        if (files.any { it.isDirectory }) { toast("Folders can't be sent to ${d.title}. Compress them first."); return }
+        val uris = ArrayList(paths.map { uriFor(it) })
+        val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        send.type = "*/*"
+        send.setPackage(d.pkg)
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(send) }.onSuccess { after() }.onFailure { toast("${d.title} can't receive files.") }
     }
 
     // ---------- Operations ----------
@@ -277,6 +292,29 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
 
     fun moveOrCopy(mode: PickMode, paths: List<String>, dest: String, after: () -> Unit) {
         after()
+        val onServer = com.photos.files.data.SmbStore.parseDest(dest)
+        if (onServer != null) {
+            val smb = com.photos.files.data.SmbStore.get(ctx)
+            val server = smb.byId(onServer.first) ?: return toast("That server is no longer set up.")
+            val where = onServer.second.trimEnd('/').substringAfterLast('/').ifEmpty { server.title }
+            val verb = if (mode == PickMode.Move) "Moving" else "Copying"
+            val past = if (mode == PickMode.Move) "Moved" else "Copied"
+            withProgress<Int>(
+                "$verb ${Fmt.items(paths.size)}…", { n -> "$past ${Fmt.items(n)} to “$where”" },
+                {
+                    runCatching {
+                        val n = smb.uploadFiles(server, onServer.second, paths.map { File(it) })
+                        if (mode == PickMode.Move) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            paths.forEach { File(it).deleteRecursively() }
+                            store.scan(paths)
+                        }
+                        store.changed()
+                        n
+                    }
+                },
+            )
+            return
+        }
         val verb = if (mode == PickMode.Move) "Moving" else "Copying"
         val past = if (mode == PickMode.Move) "Moved" else "Copied"
         withProgress<Int>(

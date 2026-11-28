@@ -62,7 +62,17 @@ class SaveActivity : ComponentActivity() {
                             onCancel = { finish() },
                         ) { dest ->
                             scope.launch {
-                                val r = if (uris.isNotEmpty()) store.saveUris(uris, dest) else store.saveText(text!!, dest)
+                                val onServer = com.photos.files.data.SmbStore.parseDest(dest)
+                                val r = if (onServer != null) {
+                                    val smb = com.photos.files.data.SmbStore.get(this@SaveActivity)
+                                    val s = smb.byId(onServer.first)
+                                    if (s == null) Result.failure(Exception("That server is no longer set up."))
+                                    else if (uris.isNotEmpty()) runCatching { smb.upload(s, onServer.second, uris) }
+                                    else runCatching {
+                                        val tmp = java.io.File(cacheDir, "Text ${System.currentTimeMillis()}.txt").apply { writeText(text!!) }
+                                        try { smb.uploadFiles(s, onServer.second, listOf(tmp)) } finally { tmp.delete() }
+                                    }
+                                } else if (uris.isNotEmpty()) store.saveUris(uris, dest) else store.saveText(text!!, dest)
                                 r.onSuccess {
                                     Toast.makeText(this@SaveActivity, "Saved ${Fmt.items(it)} to Files", Toast.LENGTH_SHORT).show()
                                     finish()

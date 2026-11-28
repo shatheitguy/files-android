@@ -43,10 +43,42 @@ object Thumbs {
         cache.get(k)?.let { return it }
         synchronized(missing) { if (k in missing) return null }
         val bmp = withContext(io) {
-            runCatching { make(ctx, item, px) }.getOrNull()
+            fromDisk(ctx, k) ?: runCatching { make(ctx, item, px) }.getOrNull()?.also { toDisk(ctx, k, it) }
         }
         if (bmp != null) cache.put(k, bmp.asImageBitmap()) else synchronized(missing) { missing += k }
         return cache.get(k)
+    }
+
+    /** Thumbnails are also kept on disk, so they show straight away after Files is reopened. */
+    private fun diskFile(ctx: Context, k: String): File {
+        val h = java.security.MessageDigest.getInstance("MD5").digest(k.toByteArray()).joinToString("") { "%02x".format(it) }
+        return File(File(ctx.cacheDir, "thumbs").apply { mkdirs() }, "$h.webp")
+    }
+
+    private fun fromDisk(ctx: Context, k: String): Bitmap? = runCatching {
+        val f = diskFile(ctx, k)
+        if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun toDisk(ctx: Context, k: String, b: Bitmap) {
+        runCatching {
+            val fmt = if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+            diskFile(ctx, k).outputStream().use { b.compress(fmt, 80, it) }
+            if (++writes % 200 == 0) trim(ctx)
+        }
+    }
+
+    private var writes = 0
+
+    /** Keeps the disk thumbnails under about 100 MB, dropping the oldest. */
+    private fun trim(ctx: Context) {
+        val files = File(ctx.cacheDir, "thumbs").listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        var total = 0L
+        for (f in files) {
+            total += f.length()
+            if (total > 100L * 1024 * 1024) f.delete()
+        }
     }
 
     private fun make(ctx: Context, item: FileItem, px: Int): Bitmap? {

@@ -120,6 +120,8 @@ data class TrashEntry(val trashPath: String, val original: String, val deletedAt
 }
 
 class FileStore private constructor(private val ctx: Context) {
+    val context: Context get() = ctx
+
     private val prefs: SharedPreferences = ctx.getSharedPreferences("files", Context.MODE_PRIVATE)
 
     /** Bumped after every change so lists reload. */

@@ -53,9 +53,10 @@ fun AppState.menuFor(item: FileItem): List<MenuAction> {
     val out = mutableListOf<MenuAction>()
     out += MenuAction("Get Info", IosIcons.Info) { infoItem = item }
     out += MenuAction("Rename", IosIcons.Pencil) { renameTarget = item }
+    out += imageMenu(item)
     if (item.ext == "zip") out += MenuAction("Uncompress", IosIcons.Zip) { uncompress(item) }
     else out += MenuAction("Compress", IosIcons.Zip) { compress(p) }
-    out += MenuAction("Duplicate", IosIcons.Duplicate) { duplicate(p) }
+    out += MenuAction("Duplicate", IosIcons.Duplicate, divider = item.isEditableImage()) { duplicate(p) }
     out += MenuAction("Tags…", IosIcons.Tag) { tagTargets = p }
     if (item.isDir) {
         val fav = store.isFavorite(item.path)

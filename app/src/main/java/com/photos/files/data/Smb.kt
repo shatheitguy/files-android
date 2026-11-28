@@ -220,6 +220,39 @@ class SmbStore private constructor(private val ctx: Context) {
         }
     }
 
+    /** Copies files and folders from the phone into [dir] on the server. Returns how many top-level items were sent. */
+    suspend fun uploadFiles(s: SmbServer, dir: String, files: List<File>): Int = withContext(Dispatchers.IO) {
+        fun free(parent: String, name: String): SmbFile {
+            val base = name.substringBeforeLast('.', name)
+            val ext = if ('.' in name) "." + name.substringAfterLast('.') else ""
+            var target = SmbFile(url(s, dirPath(parent) + name), context(s))
+            var i = 2
+            while (target.exists()) {
+                target.close()
+                target = SmbFile(url(s, dirPath(parent) + "$base $i$ext"), context(s)); i++
+            }
+            return target
+        }
+        fun send(f: File, parent: String, unique: Boolean) {
+            if (f.isDirectory) {
+                val name = if (unique) free(parent, f.name).use { it.name.trimEnd('/') } else f.name
+                val path = dirPath(parent) + name + "/"
+                SmbFile(url(s, path), context(s)).use { if (!it.exists()) it.mkdir() }
+                f.listFiles()?.forEach { send(it, path, false) }
+            } else {
+                (if (unique) free(parent, f.name) else SmbFile(url(s, dirPath(parent) + f.name), context(s))).use { t ->
+                    f.inputStream().use { input -> t.openOutputStream().use { out -> input.copyTo(out, 256 * 1024) } }
+                }
+            }
+        }
+        try {
+            files.forEach { send(it, dir, true) }
+            files.size
+        } catch (e: Throwable) {
+            throw friendly(e)
+        }
+    }
+
     suspend fun mkdir(s: SmbServer, dir: String, name: String) = withContext(Dispatchers.IO) {
         try {
             SmbFile(url(s, dirPath(dir) + name.trim() + "/"), context(s)).use { it.mkdir() }
@@ -237,6 +270,15 @@ class SmbStore private constructor(private val ctx: Context) {
     }
 
     companion object {
+        /** A place on a server as the folder pickers pass it around: "smb:<server id>:<folder path>". */
+        fun dest(id: String, path: String) = "smb:$id:$path"
+        fun parseDest(d: String): Pair<String, String>? {
+            if (!d.startsWith("smb:")) return null
+            val rest = d.removePrefix("smb:")
+            val i = rest.indexOf(':')
+            return if (i < 0) null else rest.substring(0, i) to rest.substring(i + 1)
+        }
+
         @Volatile private var inst: SmbStore? = null
         fun get(ctx: Context): SmbStore = inst ?: synchronized(this) { inst ?: SmbStore(ctx.applicationContext).also { inst = it } }
     }

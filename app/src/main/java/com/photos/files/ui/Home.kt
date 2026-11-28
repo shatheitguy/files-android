@@ -38,6 +38,54 @@ private fun rememberCategories(): Map<FileCategory, List<FileItem>>? {
     return lastCategories
 }
 
+/**
+ * What Home showed last time, kept on disk so it appears straight away when Files opens.
+ * It is refreshed quietly in the background, so nothing waits on a scan.
+ */
+private object HomeCache {
+    private var loaded = false
+    var recents by mutableStateOf<List<FileItem>?>(null)
+    var summary by mutableStateOf<Map<FileCategory, Pair<Int, Long>>?>(null)
+    var downloads by mutableStateOf<Int?>(null)
+
+    private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("home_cache", android.content.Context.MODE_PRIVATE)
+
+    fun load(ctx: android.content.Context) {
+        if (loaded) return
+        loaded = true
+        runCatching {
+            val p = prefs(ctx)
+            p.getString("recents", null)?.let { s ->
+                val a = org.json.JSONArray(s)
+                recents = List(a.length()) { i ->
+                    val o = a.getJSONObject(i)
+                    FileItem(o.getString("p"), o.getString("n"), false, o.getLong("s"), o.getLong("m"))
+                }
+            }
+            p.getString("summary", null)?.let { s ->
+                val o = org.json.JSONObject(s)
+                summary = FileCategory.entries.filter { o.has(it.name) }.associateWith { cat ->
+                    o.getJSONArray(cat.name).let { it.getInt(0) to it.getLong(1) }
+                }
+            }
+            if (p.contains("downloads")) downloads = p.getInt("downloads", 0)
+        }
+    }
+
+    fun save(ctx: android.content.Context) {
+        runCatching {
+            val a = org.json.JSONArray()
+            recents.orEmpty().forEach { f ->
+                a.put(org.json.JSONObject().put("p", f.path).put("n", f.name).put("s", f.size).put("m", f.modified))
+            }
+            val o = org.json.JSONObject()
+            summary.orEmpty().forEach { (k, v) -> o.put(k.name, org.json.JSONArray().put(v.first).put(v.second)) }
+            prefs(ctx).edit().putString("recents", a.toString()).putString("summary", o.toString())
+                .putInt("downloads", downloads ?: 0).apply()
+        }
+    }
+}
+
 private fun FileCategory.icon(): ImageVector = when (this) {
     FileCategory.Downloads -> IosIcons.Download
     FileCategory.Images -> IosIcons.Photo
@@ -54,14 +102,21 @@ fun HomeScreen() {
     val store = LocalFileStore.current
     val app = LocalApp.current
     val c = LocalIos.current
-    var recents by remember { mutableStateOf<List<FileItem>?>(null) }
-    LaunchedEffect(store.version) { recents = store.recents(20) }
-    val cats = rememberCategories()
-    val downloads = remember(store.version) { "${store.root}/Download" }
-    var downloadCount by remember { mutableStateOf<Int?>(null) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    remember { HomeCache.load(ctx) }
+    val recents = HomeCache.recents
+    val downloads = remember { "${store.root}/Download" }
+    val downloadCount = HomeCache.downloads
     LaunchedEffect(store.version) {
-        downloadCount = withContext(Dispatchers.IO) { File(downloads).list()?.count { !it.startsWith(".") } }
+        // Recent files first (quick), then the full category scan.
+        HomeCache.recents = store.recents(20)
+        HomeCache.downloads = withContext(Dispatchers.IO) { File(downloads).list()?.count { !it.startsWith(".") } }
+        val all = store.categories()
+        lastCategories = all
+        HomeCache.summary = all.mapValues { (_, l) -> l.size to l.sumOf { it.size } }
+        withContext(Dispatchers.IO) { HomeCache.save(ctx) }
     }
+    val summary = HomeCache.summary
     val state = rememberLazyListState()
     val scrolled by remember { derivedStateOf { state.firstVisibleItemIndex > 0 } }
     Box(Modifier.fillMaxSize().background(if (c.dark) c.bg else c.grouped)) {
@@ -108,11 +163,11 @@ fun HomeScreen() {
                     tiles.chunked(2).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             row.forEach { cat ->
-                                val files = cats?.get(cat)
+                                val sum = summary?.get(cat)
                                 val detail = when {
                                     cat == FileCategory.Downloads -> downloadCount?.let { Fmt.items(it) } ?: ""
-                                    files == null -> ""
-                                    else -> "${Fmt.items(files.size)} · ${Fmt.size(files.sumOf { it.size })}"
+                                    sum == null -> ""
+                                    else -> "${Fmt.items(sum.first)} · ${Fmt.size(sum.second)}"
                                 }
                                 CategoryTile(cat, detail, Modifier.weight(1f)) {
                                     if (cat == FileCategory.Downloads) app.push(Route.Folder(downloads))

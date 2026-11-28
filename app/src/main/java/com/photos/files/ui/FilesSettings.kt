@@ -23,6 +23,7 @@ import java.util.Locale
 object FilesPrefKeys {
     const val OpenInPhotos = "openInPhotos"
     const val AspectThumbs = "aspectThumbs"
+    const val CleanShare = "cleanShare"
 }
 
 /** Scans paper documents with the camera and saves them as a PDF in Documents/Scans. */
@@ -127,6 +128,16 @@ fun FilesSettingsScreen(about: Boolean) {
             ) {
                 SettingsToggle("Open in Photos", prefs.flag(FilesPrefKeys.OpenInPhotos, true), last = true) {
                     prefs.setFlag(FilesPrefKeys.OpenInPhotos, it)
+                }
+            }
+        }
+        item {
+            SettingsGroup(
+                header = "Privacy",
+                footer = "Photos you share from Files are sent without their location, camera details and other hidden information. The originals aren't changed.",
+            ) {
+                SettingsToggle("Remove Metadata When Sharing", prefs.flag(FilesPrefKeys.CleanShare, true), last = true) {
+                    prefs.setFlag(FilesPrefKeys.CleanShare, it)
                 }
             }
         }
