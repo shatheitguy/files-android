@@ -242,6 +242,40 @@ object IosIcons {
         }
     }
 
+    val Home by lazy {
+        stroked("home") {
+            moveTo(3.5f, 11f); lineTo(12f, 3.8f); lineTo(20.5f, 11f)
+            moveTo(5.8f, 9.2f); lineTo(5.8f, 20f); lineTo(18.2f, 20f); lineTo(18.2f, 9.2f)
+            moveTo(10f, 20f); lineTo(10f, 14.5f); lineTo(14f, 14.5f); lineTo(14f, 20f)
+        }
+    }
+    val Photo by lazy {
+        stroked("photo") {
+            rrect(3f, 5f, 21f, 19f, 2.5f)
+            moveTo(3.5f, 17f); lineTo(9f, 11.5f); lineTo(13f, 15.5f); lineTo(15.5f, 13f); lineTo(20.5f, 18f)
+            circle(16f, 9f, 1.6f)
+        }
+    }
+    val VideoCam by lazy {
+        stroked("videocam") {
+            rrect(2.5f, 6f, 15.5f, 18f, 2.5f)
+            moveTo(15.5f, 10.5f); lineTo(21f, 7.5f); lineTo(21f, 16.5f); lineTo(15.5f, 13.5f)
+        }
+    }
+    val Music by lazy {
+        stroked("music") {
+            moveTo(9f, 17.5f); lineTo(9f, 5.5f); lineTo(19f, 3.8f); lineTo(19f, 15.8f)
+            circle(6.6f, 17.5f, 2.4f); circle(16.6f, 15.8f, 2.4f)
+            moveTo(9f, 9f); lineTo(19f, 7.3f)
+        }
+    }
+    val Package by lazy {
+        stroked("package") {
+            moveTo(12f, 3f); lineTo(20f, 7.5f); lineTo(20f, 16.5f); lineTo(12f, 21f); lineTo(4f, 16.5f); lineTo(4f, 7.5f); close()
+            moveTo(4f, 7.5f); lineTo(12f, 12f); lineTo(20f, 7.5f)
+            moveTo(12f, 12f); lineTo(12f, 21f)
+        }
+    }
     val Clock by lazy {
         stroked("clock") { circle(12f, 12f, 8.8f); moveTo(12f, 7f); lineTo(12f, 12f); lineTo(15.5f, 14f) }
     }

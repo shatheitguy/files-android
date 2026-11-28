@@ -32,7 +32,7 @@ fun FilesSidebar() {
             BrowseMoreButton(editing, onEdit = { editing = !editing }, onConnect = { app.connectServer = true })
         }
         SidebarList {
-            item { SidebarRow("Recents", IosIcons.Clock, selected = onTab && app.tab == FilesTab.Recents) { app.selectTab(FilesTab.Recents, keep = false) } }
+            item { SidebarRow("Home", IosIcons.Home, selected = onTab && app.tab == FilesTab.Recents) { app.selectTab(FilesTab.Recents, keep = false) } }
             item { SidebarRow("Search", IosIcons.Search, selected = onTab && app.tab == FilesTab.Search) { app.selectTab(FilesTab.Search, keep = false) } }
             sidebarSection("loc", "Locations") {
                 val locs = orderedLocations(volumes, clouds)
@@ -109,7 +109,7 @@ fun FilesPane() {
                     s is Route.Tag -> TagScreen(s.tag)
                     s == Route.Trash -> TrashScreen()
                     s is Route.Smb -> SmbScreen(s.serverId, s.path)
-                    tab == FilesTab.Recents -> RecentsScreen()
+                    tab == FilesTab.Recents -> HomeScreen()
                     tab == FilesTab.Search -> SearchScreen()
                     else -> FolderScreen(store.root)
                 }

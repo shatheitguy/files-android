@@ -20,6 +20,8 @@ sealed interface Route {
     data class Folder(val path: String) : Route
     data class Tag(val tag: TagColor) : Route
     data object Trash : Route
+    data object Recents : Route
+    data class Category(val cat: com.photos.files.data.FileCategory) : Route
     data class Picker(val mode: PickMode, val paths: List<String>) : Route
     data class QuickLook(val path: String) : Route
     data class Smb(val serverId: String, val path: String) : Route

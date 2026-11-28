@@ -171,7 +171,7 @@ fun BrowseScreen() {
 }
 
 @Composable
-private fun SearchFieldStub(onClick: () -> Unit) {
+fun SearchFieldStub(onClick: () -> Unit) {
     val c = LocalIos.current
     Row(
         Modifier.widthIn(max = 720.dp).padding(horizontal = 16.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp))
@@ -201,7 +201,7 @@ fun RecentsScreen() {
             item(span = { GridItemSpan(maxLineSpan) }) { LargeHeader("Recents") }
         }
         if (items != null && list.isEmpty()) EmptyState("No Recent Files", "Files you open or change will appear here.")
-        ScreenTopBar("Recents", scrolled, null, leading = if (app.selecting) ({ SelectAllPill(list) }) else null) {
+        ScreenTopBar("Recents", scrolled, onBack = backUnlessRoot { app.pop() }, leading = if (app.selecting) ({ SelectAllPill(list) }) else null) {
             if (app.selecting) GlassPill("Done") { app.clearSelection() }
             else {
                 GlassPill("Select") { app.startSelecting() }

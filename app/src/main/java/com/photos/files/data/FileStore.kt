@@ -25,6 +25,17 @@ import java.util.zip.ZipOutputStream
 
 enum class FileKind { Folder, Image, Video, Audio, Pdf, Text, Document, Spreadsheet, Presentation, Archive, App, Code, Other }
 
+/** The category tiles on the Home tab, like Google Files. */
+enum class FileCategory(val label: String, val argb: Long) {
+    Downloads("Downloads", 0xFF007AFF),
+    Images("Images", 0xFFFF9500),
+    Videos("Videos", 0xFFFF3B30),
+    Audio("Audio", 0xFFAF52DE),
+    Documents("Documents", 0xFF34C759),
+    Apps("Apps", 0xFF30B0C7),
+    Archives("Archives", 0xFF8E8E93),
+}
+
 enum class SortBy(val label: String) { Name("Name"), Kind("Kind"), Date("Date"), Size("Size") }
 
 enum class TagColor(val label: String, val argb: Long) {
@@ -204,6 +215,43 @@ class FileStore private constructor(private val ctx: Context) {
                     if ("/." in p || "/Android/data/" in p || "/Android/obb/" in p) continue
                     val f = File(p)
                     if (f.isFile) out += FileItem.of(f)
+                }
+            }
+        }
+        out
+    }
+
+    /** Every indexed file sorted into categories, newest first. One pass over the system media index. */
+    suspend fun categories(): Map<FileCategory, List<FileItem>> = withContext(Dispatchers.IO) {
+        val out = FileCategory.entries.associateWith { ArrayList<FileItem>() }
+        val dl = "$root/${Environment.DIRECTORY_DOWNLOADS}/"
+        runCatching {
+            val uri = MediaStore.Files.getContentUri("external")
+            @Suppress("DEPRECATION")
+            val proj = arrayOf(
+                MediaStore.Files.FileColumns.DATA, MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.MIME_TYPE,
+            )
+            val sel = "${MediaStore.Files.FileColumns.SIZE} > 0"
+            ctx.contentResolver.query(uri, proj, sel, null, "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC")?.use { c ->
+                while (c.moveToNext()) {
+                    val p = c.getString(0) ?: continue
+                    if ("/." in p || "/Android/data/" in p || "/Android/obb/" in p) continue
+                    val name = p.substringAfterLast('/')
+                    val item = FileItem(p, name, false, c.getLong(1), c.getLong(2) * 1000L)
+                    val ext = item.ext
+                    val mime = c.getString(3)?.takeIf { it.isNotBlank() && it != "*/*" } ?: mimeOf(ext)
+                    if (p.startsWith(dl)) out.getValue(FileCategory.Downloads) += item
+                    val cat = when (kindOf(false, ext, mime)) {
+                        FileKind.Image -> FileCategory.Images
+                        FileKind.Video -> FileCategory.Videos
+                        FileKind.Audio -> FileCategory.Audio
+                        FileKind.Pdf, FileKind.Text, FileKind.Document, FileKind.Spreadsheet, FileKind.Presentation -> FileCategory.Documents
+                        FileKind.App -> FileCategory.Apps
+                        FileKind.Archive -> FileCategory.Archives
+                        else -> if (ext in setOf("apks", "xapk", "apkm")) FileCategory.Apps else null
+                    }
+                    if (cat != null) out.getValue(cat) += item
                 }
             }
         }

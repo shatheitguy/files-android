@@ -158,7 +158,7 @@ fun CapsuleIcon(icon: ImageVector, enabled: Boolean = true, tint: Color? = null,
     }
 }
 
-enum class FilesTab(val label: String) { Recents("Recents"), Browse("Browse"), Search("Search") }
+enum class FilesTab(val label: String) { Recents("Home"), Browse("Browse"), Search("Search") }
 
 @Composable
 fun FloatingTabBar(current: FilesTab, onSelect: (FilesTab) -> Unit, modifier: Modifier = Modifier) {
@@ -192,7 +192,7 @@ fun FloatingTabBar(current: FilesTab, onSelect: (FilesTab) -> Unit, modifier: Mo
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(if (t == FilesTab.Recents) IosIcons.Clock else IosIcons.Folder, null, tint = col, modifier = Modifier.size(26.dp))
+                    Icon(if (t == FilesTab.Recents) IosIcons.Home else IosIcons.Folder, null, tint = col, modifier = Modifier.size(26.dp))
                     Spacer(Modifier.height(2.dp))
                     Text(t.label, fontSize = 12.sp, lineHeight = 14.sp, color = col, fontWeight = FontWeight.Medium, maxLines = 1)
                 }

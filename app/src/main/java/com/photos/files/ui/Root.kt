@@ -129,7 +129,7 @@ fun FilesRoot(store: FileStore) {
             } else {
                 when (app.tab) {
                     FilesTab.Browse -> BrowseScreen()
-                    FilesTab.Recents -> RecentsScreen()
+                    FilesTab.Recents -> HomeScreen()
                     FilesTab.Search -> SearchScreen()
                 }
                 app.stack.forEach { e ->
@@ -170,6 +170,8 @@ fun RouteHost(e: RouteEntry) {
             is Route.Folder -> FolderScreen(r.path)
             is Route.Tag -> TagScreen(r.tag)
             Route.Trash -> TrashScreen()
+            Route.Recents -> RecentsScreen()
+            is Route.Category -> CategoryScreen(r.cat)
             is Route.QuickLook -> QuickLookScreen(r.path)
             is Route.Smb -> SmbScreen(r.serverId, r.path)
             is Route.Settings -> FilesSettingsScreen(r.about)
