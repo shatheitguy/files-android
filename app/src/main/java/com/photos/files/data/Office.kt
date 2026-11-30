@@ -38,7 +38,11 @@ object Ox {
     fun local(name: String): String = name.substring(name.indexOf(':') + 1)
     fun prefix(name: String): String = name.indexOf(':').let { if (it < 0) "" else name.substring(0, it + 1) }
 
-    fun pull(input: InputStream): XmlPullParser = Xml.newPullParser().apply {
+    /** Android's parser; plain JVM unit tests (where android.* is a stub) fall back to the XmlPull factory. */
+    private fun newParser(): XmlPullParser =
+        runCatching { Xml.newPullParser() }.getOrNull() ?: org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+
+    fun pull(input: InputStream): XmlPullParser = newParser().apply {
         setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         setInput(input, null)
     }
@@ -200,6 +204,28 @@ object Ox {
         return if (out.isEmpty()) defaultTheme else defaultTheme + out
     }
 
+    /** Theme fonts: (major/headings, minor/body) Latin typefaces. */
+    fun themeFonts(pkg: Pkg, themePart: String?): Pair<String?, String?> {
+        val bytes = themePart?.let { pkg.bytes(it) } ?: return null to null
+        var major: String? = null; var minor: String? = null
+        runCatching {
+            val p = pull(bytes.inputStream())
+            var cur = ""
+            while (p.next() != XmlPullParser.END_DOCUMENT) {
+                if (p.eventType == XmlPullParser.START_TAG) when (local(p.name)) {
+                    "majorFont" -> cur = "major"
+                    "minorFont" -> cur = "minor"
+                    "latin" -> {
+                        val t = attr(p, "typeface")?.takeIf { it.isNotBlank() }
+                        if (cur == "major" && major == null) major = t
+                        if (cur == "minor" && minor == null) minor = t
+                    }
+                } else if (p.eventType == XmlPullParser.END_TAG && local(p.name).let { it == "majorFont" || it == "minorFont" }) cur = ""
+            }
+        }
+        return major to minor
+    }
+
     val defaultTheme = mapOf(
         "dk1" to 0xFF000000.toInt(), "lt1" to 0xFFFFFFFF.toInt(), "dk2" to 0xFF44546A.toInt(), "lt2" to 0xFFE7E6E6.toInt(),
         "accent1" to 0xFF4472C4.toInt(), "accent2" to 0xFFED7D31.toInt(), "accent3" to 0xFFA5A5A5.toInt(),
@@ -311,21 +337,72 @@ fun Element.ap(local: String): String? {
 
 fun Element.removeKids() { while (firstChild != null) removeChild(firstChild) }
 
-/** The zip package, opened once for reading. */
+/**
+ * The zip package, opened once for reading. Parts changed or added while editing live in an
+ * overlay ([put] / [delete]) that every read sees first; the zip itself is never written.
+ */
 class Pkg(val file: File) : Closeable {
     private val zip = ZipFile(file)
     private val names: Map<String, String> = HashMap<String, String>().apply {
         for (e in zip.entries()) put(e.name.trimStart('/').lowercase(), e.name)
     }
 
+    /** Changed parts by zip entry name; a null value means the part is removed. */
+    private val overlay = LinkedHashMap<String, ByteArray?>()
+
     private fun entry(name: String): ZipEntry? {
         val n = name.trimStart('/')
         return zip.getEntry(n) ?: names[n.lowercase()]?.let { zip.getEntry(it) }
     }
 
-    fun has(name: String) = entry(name) != null
-    fun stream(name: String): InputStream? = entry(name)?.let { zip.getInputStream(it) }
+    /** The entry name as stored in the zip ("word/_rels/document.xml.rels"), or the name itself for a new part. */
+    fun realName(name: String): String {
+        val n = name.trimStart('/')
+        if (zip.getEntry(n) != null) return n
+        names[n.lowercase()]?.let { return it }
+        synchronized(overlay) { overlay.keys.firstOrNull { it.equals(n, ignoreCase = true) }?.let { return it } }
+        return n
+    }
+
+    /** True when the part was in the file as opened. */
+    fun original(name: String) = entry(name) != null
+
+    private fun over(name: String): Pair<Boolean, ByteArray?> = synchronized(overlay) {
+        if (overlay.isEmpty()) return false to null
+        val k = realName(name)
+        if (overlay.containsKey(k)) true to overlay[k] else false to null
+    }
+
+    fun put(name: String, bytes: ByteArray) { synchronized(overlay) { overlay[realName(name)] = bytes } }
+    fun delete(name: String) { synchronized(overlay) { overlay[realName(name)] = null } }
+
+    /** A copy of the overlay, for undo. Byte arrays are never changed in place, so sharing them is safe. */
+    fun overlaySnapshot(): Map<String, ByteArray?> = synchronized(overlay) { LinkedHashMap(overlay) }
+    fun overlayRestore(m: Map<String, ByteArray?>) { synchronized(overlay) { overlay.clear(); overlay.putAll(m) } }
+
+    /** Every changed, added or removed part, ready for [OfficeFiles.rezip]. */
+    fun edits(): Map<String, ((OutputStream) -> Unit)?> = synchronized(overlay) {
+        overlay.mapValues { (_, b) -> b?.let { OfficeFiles.bytesWriter(it) } }
+    }
+
+    fun has(name: String): Boolean { val (o, b) = over(name); return if (o) b != null else entry(name) != null }
+    fun stream(name: String): InputStream? {
+        val (o, b) = over(name)
+        if (o) return b?.inputStream()
+        return entry(name)?.let { zip.getInputStream(it) }
+    }
     fun bytes(name: String): ByteArray? = stream(name)?.use { it.readBytes() }
+
+    /** Part names handed out for new parts this session (never reused, even after undo). */
+    val claimed = HashSet<String>()
+
+    /** Names of all parts, overlay included. */
+    fun partNames(): List<String> = synchronized(overlay) {
+        val out = LinkedHashSet<String>()
+        for (e in zip.entries()) if (!e.isDirectory) out.add(e.name)
+        for ((k, v) in overlay) if (v == null) out.remove(k) else out.add(k)
+        out.toList()
+    }
     fun dom(name: String): Document? = stream(name)?.use { Ox.dom(it) }
 
     /** Decodes an image from the package, scaled down to about [maxPx] on its long side. */
@@ -339,8 +416,10 @@ class Pkg(val file: File) : Closeable {
         BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s })
     }.getOrNull()
 
-    val images = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    val images by lazy {
+        object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        }
     }
 
     override fun close() { runCatching { zip.close() } }

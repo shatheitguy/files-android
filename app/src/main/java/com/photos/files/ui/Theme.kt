@@ -105,7 +105,7 @@ fun FilesTheme(content: @Composable () -> Unit) {
     }
     CompositionLocalProvider(LocalIos provides ios) {
         MaterialTheme(colorScheme = scheme) {
-            CompositionLocalProvider(LocalContentColor provides ios.label, content = content)
+            CompositionLocalProvider(LocalContentColor provides ios.label) { com.photos.files.AppLockGate(content) }
         }
     }
 }

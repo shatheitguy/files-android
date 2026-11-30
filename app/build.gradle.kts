@@ -12,8 +12,8 @@ android {
         applicationId = "com.photos.files"
         minSdk = 29
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.0.5"
+        versionCode = 22
+        versionName = "1.0.6"
     }
 
     buildTypes {
@@ -31,6 +31,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     lint { checkReleaseBuilds = false }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {
@@ -44,4 +45,6 @@ dependencies {
     implementation("org.codelibs:jcifs:2.1.39")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0") { exclude(group = "org.bouncycastle") }
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
 }

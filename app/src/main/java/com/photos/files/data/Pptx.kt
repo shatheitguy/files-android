@@ -15,15 +15,40 @@ sealed class PFill {
     data object None : PFill()
 }
 
-class PRun(val text: String, val sizePt: Float, val bold: Boolean, val italic: Boolean, val underline: Boolean, val strike: Boolean, val color: Int)
+/** Resolved character formatting. */
+data class PEff(
+    val sizePt: Float = 18f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val color: Int = 0xFF000000.toInt(),
+    val font: String? = null,
+    val highlight: Int? = null,
+)
 
-class PPara(val runs: List<PRun>, val align: Int, val bullet: String?, val level: Int, val indentEmu: Float, val emptySizePt: Float, val emptyColor: Int) {
+/** A run of text. [kind]: 0 text run, 1 line break, 2 field (slide number, date...). */
+class PRun(
+    val text: String, val sizePt: Float, val bold: Boolean, val italic: Boolean, val underline: Boolean, val strike: Boolean, val color: Int,
+    val font: String? = null, val highlight: Int? = null, val rPr: Element? = null, val kind: Int = 0, val el: Element? = null,
+) {
+    val eff get() = PEff(sizePt, bold, italic, underline, strike, color, font, highlight)
+}
+
+class PPara(
+    val runs: List<PRun>, val align: Int, val bullet: String?, val level: Int, val indentEmu: Float, val emptySizePt: Float, val emptyColor: Int,
+    val pPr: Element? = null, val endRPr: Element? = null, val def: PEff = PEff(emptySizePt, color = emptyColor), val lineSpacing: Float = 0f,
+) {
     val text: String get() = runs.joinToString("") { it.text }
 }
 
 class PText(val paras: List<PPara>, val anchor: Int, val insets: FloatArray, val fontScale: Float, val vertical: Boolean)
 
-sealed class PShape(val frame: PFrame)
+sealed class PShape(frame0: PFrame) {
+    var frame by mutableStateOf(frame0)
+    /** The shape's own element when it sits directly on the slide (so it can be moved or deleted). */
+    var el: Element? = null
+}
 
 class PGeom(
     frame: PFrame,
@@ -37,9 +62,8 @@ class PGeom(
     val adj: Float?,
 ) : PShape(frame) {
     val editable get() = txBody != null
-    /** Paragraphs joined by new lines, line breaks inside a paragraph as U+2028. */
-    val originalText: String = text?.paras?.joinToString("\n") { it.text } ?: ""
-    var edit by mutableStateOf<String?>(null)
+    /** The text being edited (made when editing starts). */
+    var te by mutableStateOf<PTextEdit?>(null)
 }
 
 class PPic(frame: PFrame, val part: String, val crop: FloatArray) : PShape(frame)
@@ -48,136 +72,8 @@ class PCell(val text: PText?, val fill: Int?, val span: Int)
 class PTable(frame: PFrame, val rows: List<Pair<Float, List<PCell>>>, val cols: List<Float>) : PShape(frame)
 class PBox(frame: PFrame, val label: String) : PShape(frame)
 
-class PSlide(val index: Int, val part: String, val dom: Document, val bg: PFill, val layers: List<PShape>, val shapes: List<PShape>, val hidden: Boolean) {
+class PSlide(var index: Int, val part: String, val dom: Document, val bg: PFill, val layers: List<PShape>, val shapes: List<PShape>, val hidden: Boolean) {
     val editables: List<PGeom> get() = shapes.filterIsInstance<PGeom>().filter { it.editable }
-}
-
-class PDeck(val pkg: Pkg, val cx: Float, val cy: Float, val slides: List<PSlide>) {
-    val dirty get() = slides.any { s -> s.editables.any { it.edit != null && it.edit != it.originalText } }
-
-    /** Writes edited text into the slides' XML; returns the changed parts. */
-    fun saveParts(): Map<String, ByteArray> {
-        val out = HashMap<String, ByteArray>()
-        for (s in slides) {
-            val changed = s.editables.filter { it.edit != null && it.edit != it.originalText }
-            if (changed.isEmpty()) continue
-            for (g in changed) PText2Xml.apply(g.txBody!!, g.edit!!)
-            out[s.part] = Ox.serialize(s.dom)
-        }
-        return out
-    }
-
-    companion object {
-        fun load(pkg: Pkg): PDeck = PptxReader(pkg).read()
-    }
-}
-
-/** Puts edited text back into a shape's text body, keeping each paragraph's and run's formatting where it can. */
-object PText2Xml {
-    private fun segs(p: Element) = p.kids().filter { it.ln == "r" || it.ln == "br" || it.ln == "fld" }
-    private fun segText(e: Element) = if (e.ln == "br") " " else e.kid("t")?.textContent ?: ""
-    fun paraText(p: Element) = segs(p).joinToString("") { segText(it) }
-
-    fun apply(body: Element, text: String) {
-        val doc = body.ownerDocument
-        val pf = body.kid("p")?.pfx ?: "a:"
-        val olds = body.kids("p")
-        val news = text.split('\n')
-        val ot = olds.map { paraText(it) }
-        val lim = minOf(olds.size, news.size)
-        var pre = 0
-        while (pre < lim && ot[pre] == news[pre]) pre++
-        var suf = 0
-        while (suf < lim - pre && ot[olds.size - 1 - suf] == news[news.size - 1 - suf]) suf++
-        val oldMid = olds.subList(pre, olds.size - suf)
-        val newMid = news.subList(pre, news.size - suf)
-        val anchor = olds.getOrNull(olds.size - suf).takeIf { suf > 0 }
-        val template = oldMid.lastOrNull() ?: olds.getOrNull(pre - 1) ?: olds.firstOrNull()
-        for (k in 0 until maxOf(oldMid.size, newMid.size)) {
-            when {
-                k < oldMid.size && k < newMid.size -> setPara(oldMid[k], newMid[k], pf)
-                k < newMid.size -> {
-                    val np = if (template != null) (template.cloneNode(true) as Element).also { t -> segs(t).forEach { t.removeChild(it) } }
-                    else doc.createElement(pf + "p")
-                    if (anchor != null) body.insertBefore(np, anchor) else body.appendChild(np)
-                    setPara(np, newMid[k], pf)
-                }
-                else -> if (body.kids("p").size > 1) body.removeChild(oldMid[k])
-                    else segs(oldMid[k]).forEach { oldMid[k].removeChild(it) }
-            }
-        }
-    }
-
-    private fun rPrFrom(p: Element, pf: String): Element? {
-        val doc = p.ownerDocument
-        p.kids("r").firstOrNull()?.kid("rPr")?.let { return it.cloneNode(true) as Element }
-        val end = p.kid("endParaRPr") ?: return null
-        val r = doc.createElement(pf + "rPr")
-        val at = end.attributes
-        for (i in 0 until at.length) r.setAttribute(at.item(i).nodeName, at.item(i).nodeValue)
-        for (k in end.kids()) r.appendChild(k.cloneNode(true))
-        return r
-    }
-
-    private fun setPara(p: Element, text: String, pf: String) {
-        val segs = segs(p)
-        val old = segs.joinToString("") { segText(it) }
-        if (old == text) return
-        val doc = p.ownerDocument
-        val runs = segs.filter { it.ln != "br" }
-        if (segs.none { it.ln == "br" } && !text.contains(' ') && runs.isNotEmpty()) {
-            var a = 0
-            val lim = minOf(old.length, text.length)
-            while (a < lim && old[a] == text[a]) a++
-            var s = 0
-            while (s < lim - a && old[old.length - 1 - s] == text[text.length - 1 - s]) s++
-            val ins = text.substring(a, text.length - s)
-            val delEnd = old.length - s
-            // Typed text joins the run of the character before it.
-            var target: Element? = null
-            var pos = 0
-            for (e in runs) {
-                val len = segText(e).length
-                if (target == null && (if (a > 0) a - 1 < pos + len else true)) target = e
-                pos += len
-            }
-            target = target ?: runs.last()
-            pos = 0
-            for (e in runs) {
-                val t = segText(e)
-                val start = pos
-                pos += t.length
-                val left = t.substring(0, (a - start).coerceIn(0, t.length))
-                val right = t.substring((delEnd - start).coerceIn(0, t.length))
-                val nt = left + (if (e === target) ins else "") + right
-                if (nt == t) continue
-                if (nt.isEmpty() && e !== target && e.ln == "r") { p.removeChild(e); continue }
-                val tEl = e.kid("t") ?: doc.createElement(pf + "t").also { e.appendChild(it) }
-                tEl.textContent = nt
-            }
-            return
-        }
-        // Rebuild: one run per line, styled like the first run.
-        val rPr = rPrFrom(p, pf)
-        segs.forEach { p.removeChild(it) }
-        val end = p.kid("endParaRPr")
-        val pieces = text.split(' ')
-        pieces.forEachIndexed { i, piece ->
-            if (i > 0) {
-                val br = doc.createElement(pf + "br")
-                rPr?.let { br.appendChild(it.cloneNode(true)) }
-                if (end != null) p.insertBefore(br, end) else p.appendChild(br)
-            }
-            if (piece.isNotEmpty()) {
-                val r = doc.createElement(pf + "r")
-                rPr?.let { r.appendChild(it.cloneNode(true)) }
-                val t = doc.createElement(pf + "t")
-                t.textContent = piece
-                r.appendChild(t)
-                if (end != null) p.insertBefore(r, end) else p.appendChild(r)
-            }
-        }
-    }
 }
 
 private class Xf(val ax: Float = 1f, val bx: Float = 0f, val ay: Float = 1f, val by: Float = 0f) {
@@ -196,8 +92,11 @@ private class Xf(val ax: Float = 1f, val bx: Float = 0f, val ay: Float = 1f, val
 
 private class Part(val path: String, val root: Element, val rels: Map<String, Ox.Rel>)
 
-private class PptxReader(val pkg: Pkg) {
+internal class PptxReader(val pkg: Pkg) {
     private var theme: Map<String, Int> = Ox.defaultTheme
+    private var majorFont: String? = null
+    private var minorFont: String? = null
+    var presPart = "ppt/presentation.xml"
     private var clrMap: Map<String, String> = mapOf("bg1" to "lt1", "tx1" to "dk1", "bg2" to "lt2", "tx2" to "dk2")
     private var defaultTextStyle: Element? = null
     private val parts = HashMap<String, Part?>()
@@ -210,6 +109,7 @@ private class PptxReader(val pkg: Pkg) {
 
     fun read(): PDeck {
         val main = Ox.mainPart(pkg, "ppt/presentation.xml")
+        presPart = main
         val pres = part(main) ?: error("No presentation")
         val sz = pres.root.kid("sldSz")
         val cx = sz?.a("cx")?.toFloatOrNull() ?: 12192000f
@@ -219,18 +119,19 @@ private class PptxReader(val pkg: Pkg) {
         val slides = ArrayList<PSlide>()
         for (id in ids) {
             val target = pres.rels[id.ap("id") ?: continue]?.target ?: continue
-            val s = runCatching { readSlide(slides.size, target) }.getOrNull() ?: continue
+            val s = runCatching { readSlide(slides.size, target, null) }.getOrNull() ?: continue
             slides.add(s)
         }
         if (slides.isEmpty() && ids.isNotEmpty()) error("No slides could be read")
-        return PDeck(pkg, cx, cy, slides)
+        return PDeck(pkg, cx, cy, slides, this)
     }
 
     private lateinit var layout: Part
     private var master: Part? = null
 
-    private fun readSlide(index: Int, path: String): PSlide {
-        val doc = pkg.dom(path) ?: error("missing slide")
+    /** Reads a slide; [given] is its XML as being edited (else it's read from the package). */
+    fun readSlide(index: Int, path: String, given: Document?): PSlide {
+        val doc = given ?: pkg.dom(path) ?: error("missing slide")
         val slide = Part(path, doc.documentElement, Ox.rels(pkg, path))
         val lay = relTarget(slide, "slideLayout")?.let { part(it) }
         val mas = lay?.let { relTarget(it, "slideMaster") }?.let { part(it) }
@@ -248,7 +149,9 @@ private class PptxReader(val pkg: Pkg) {
             for (i in 0 until at.length) map[at.item(i).nodeName] = at.item(i).nodeValue
             clrMap = map
         }
-        theme = mas?.let { relTarget(it, "theme") }?.let { Ox.themeColors(pkg, it) } ?: Ox.defaultTheme
+        val themePart = mas?.let { relTarget(it, "theme") }
+        theme = themePart?.let { Ox.themeColors(pkg, it) } ?: Ox.defaultTheme
+        Ox.themeFonts(pkg, themePart).let { (ma, mi) -> majorFont = ma; minorFont = mi }
 
         val bg = bgOf(slide) ?: lay?.let { bgOf(it) } ?: mas?.let { bgOf(it) } ?: PFill.Solid(0xFFFFFFFF.toInt())
         val layers = ArrayList<PShape>()
@@ -256,7 +159,7 @@ private class PptxReader(val pkg: Pkg) {
         if (mas != null && showMaster) tree(mas, mas.root.path("cSld", "spTree"), Xf(), layers, skipPh = true, editable = false)
         if (lay != null && slide.root.a("showMasterSp") != "0") tree(lay, lay.root.path("cSld", "spTree"), Xf(), layers, skipPh = true, editable = false)
         val shapes = ArrayList<PShape>()
-        tree(slide, slide.root.path("cSld", "spTree"), Xf(), shapes, skipPh = false, editable = true)
+        tree(slide, slide.root.path("cSld", "spTree"), Xf(), shapes, skipPh = false, editable = true, top = true)
         return PSlide(index, path, doc, bg, layers, shapes, slide.root.a("show") == "0")
     }
 
@@ -358,10 +261,11 @@ private class PptxReader(val pkg: Pkg) {
         else -> "body"
     }
 
-    private fun tree(p: Part, root: Element?, xf: Xf, out: MutableList<PShape>, skipPh: Boolean, editable: Boolean) {
+    private fun tree(p: Part, root: Element?, xf: Xf, out: MutableList<PShape>, skipPh: Boolean, editable: Boolean, top: Boolean = false) {
         root ?: return
         for (k0 in root.kids()) {
             val k = if (k0.ln == "AlternateContent") (k0.kid("Fallback") ?: k0.kid("Choice"))?.kids()?.firstOrNull() ?: continue else k0
+            val before = out.size
             runCatching {
                 when (k.ln) {
                     "sp" -> {
@@ -395,6 +299,8 @@ private class PptxReader(val pkg: Pkg) {
                     }
                 }
             }
+            // Shapes placed directly on the slide can be moved, resized and deleted.
+            if (top && editable && k0 === k && k.ln != "grpSp" && out.size == before + 1) out[before].el = k
         }
     }
 
@@ -438,7 +344,7 @@ private class PptxReader(val pkg: Pkg) {
         val fontRefColor = style?.kid("fontRef")?.let { color(it) }
         val text = body?.let { readText(it, ph, lay, mas, fontRefColor) }
         val hasText = text?.paras?.any { it.text.isNotBlank() } == true
-        if (!hasText && (fill == null || fill == PFill.None) && line == null && !(editable && body != null && ph != null)) return null
+        if (!hasText && (fill == null || fill == PFill.None) && line == null && !(editable && body != null)) return null
         val label = when (ph?.a("type")) {
             "title", "ctrTitle" -> "Title"; "subTitle" -> "Subtitle"; null -> if (ph != null) "Text" else (sp.kids().firstOrNull { it.ln.startsWith("nv") }?.kid("cNvPr")?.a("name") ?: "Text")
             "body" -> "Text"; else -> ph.a("type")!!.replaceFirstChar { it.uppercase() }
@@ -489,19 +395,29 @@ private class PptxReader(val pkg: Pkg) {
             val defColor = chain.firstNotNullOfOrNull { it.kid("defRPr")?.kid("solidFill")?.let { f -> color(f) } }
                 ?: fontRefColor ?: theme[clrMap["tx1"] ?: "dk1"] ?: 0xFF000000.toInt()
             val align = when (pa("algn")) { "ctr" -> 1; "r" -> 2; "just", "dist" -> 3; else -> 0 }
-            fun runOf(rPr: Element?, text: String): PRun {
+            fun fontOf(v: String?): String? = when {
+                v == null -> null
+                v.startsWith("+mj") -> majorFont
+                v.startsWith("+mn") -> minorFont
+                else -> v
+            }
+            val defFont = fontOf(chain.firstNotNullOfOrNull { it.kid("defRPr")?.kid("latin")?.a("typeface") }) ?: minorFont
+            fun runOf(rPr: Element?, text: String, kind: Int, el: Element?): PRun {
                 val sz = (rPr?.a("sz") ?: defR("sz"))?.toFloatOrNull()?.div(100f) ?: 18f
                 fun flag(a: String) = (rPr?.a(a) ?: defR(a)).let { it == "1" || it == "true" }
                 val u = (rPr?.a("u") ?: defR("u")).let { it != null && it != "none" }
                 val strike = (rPr?.a("strike") ?: defR("strike")).let { it != null && it != "noStrike" }
                 val col = rPr?.kid("solidFill")?.let { color(it) } ?: defColor
                 val caps = (rPr?.a("cap") ?: defR("cap")) == "all"
-                return PRun(if (caps) text.uppercase() else text, sz * scale, flag("b"), flag("i"), u, strike, col)
+                val font = fontOf(rPr?.kid("latin")?.a("typeface")) ?: defFont
+                val hl = rPr?.kid("highlight")?.let { color(it) }
+                return PRun(if (caps && kind != 1) text.uppercase() else text, sz * scale, flag("b"), flag("i"), u, strike, col, font, hl, rPr, kind, el)
             }
             val runs = ArrayList<PRun>()
             for (k in p.kids()) when (k.ln) {
-                "r", "fld" -> runs.add(runOf(k.kid("rPr"), k.kid("t")?.textContent ?: ""))
-                "br" -> runs.add(runOf(k.kid("rPr"), " "))
+                "r" -> runs.add(runOf(k.kid("rPr"), k.kid("t")?.textContent ?: "", 0, k))
+                "fld" -> runs.add(runOf(k.kid("rPr"), k.kid("t")?.textContent ?: "", 2, k))
+                "br" -> runs.add(runOf(k.kid("rPr"), "\u2028", 1, k))
             }
             val endSz = (p.kid("endParaRPr")?.a("sz") ?: defR("sz"))?.toFloatOrNull()?.div(100f) ?: 18f
             // Bullets: the first rule found wins.
@@ -528,7 +444,10 @@ private class PptxReader(val pkg: Pkg) {
             if (runs.none { it.text.isNotBlank() }) bullet = null
             bullet = bullet?.let { b -> if (b.length == 1 && b[0].code in 0xF000..0xF0FF) "•" else b }
             val marL = pa("marL")?.toFloatOrNull() ?: 0f
-            PPara(runs, align, bullet, lvl, marL, endSz * scale, defColor)
+            fun dflag(a: String) = defR(a).let { it == "1" || it == "true" }
+            val def = PEff(endSz * scale, dflag("b"), dflag("i"), defR("u").let { it != null && it != "none" }, defR("strike").let { it != null && it != "noStrike" }, defColor, defFont)
+            val lnSpc = chain.firstNotNullOfOrNull { it.kid("lnSpc")?.kid("spcPct")?.a("val")?.toFloatOrNull() }?.div(100000f) ?: 0f
+            PPara(runs, align, bullet, lvl, marL, endSz * scale, defColor, pPr, p.kid("endParaRPr"), def, lnSpc)
         }
         return PText(paras, anchor, insets, scale, vertical)
     }

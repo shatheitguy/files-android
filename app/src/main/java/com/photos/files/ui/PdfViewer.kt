@@ -4,12 +4,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateDecay
@@ -44,7 +48,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -87,14 +90,27 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.photos.files.PdfActivity
-import com.photos.files.data.Mark
-import com.photos.files.data.PdfMarkup
+import com.photos.files.data.Box as PBox
+import com.photos.files.data.FieldKind
+import com.photos.files.data.FieldWidget
+import com.photos.files.data.FormField
+import com.photos.files.data.PageRef
+import com.photos.files.data.PageText
+import com.photos.files.data.PdfIds
+import com.photos.files.data.PdfItem
+import com.photos.files.data.PdfLockedException
+import com.photos.files.data.PdfPlan
+import com.photos.files.data.PdfSave
+import com.photos.files.data.PdfSession
+import com.photos.files.data.Pt
 import com.photos.files.data.Signatures
 import com.photos.files.data.Stamp
+import com.photos.files.data.TextLayout
+import com.photos.files.data.TextLine
+import com.photos.files.data.pdfBoxThread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,6 +118,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -110,9 +129,9 @@ import kotlin.math.sqrt
 
 /** PdfRenderer isn't thread-safe, so every page render goes through one thread. */
 @OptIn(ExperimentalCoroutinesApi::class)
-private val pdfThread = Dispatchers.IO.limitedParallelism(1)
+internal val pdfThread = Dispatchers.IO.limitedParallelism(1)
 
-private class PdfDoc(private val pfd: ParcelFileDescriptor, private val r: PdfRenderer) {
+internal class PdfDoc(private val pfd: ParcelFileDescriptor, private val r: PdfRenderer) {
     /** Page sizes in points, as shown (rotation already applied). */
     val sizes: List<Pair<Float, Float>> = (0 until r.pageCount).map { i -> r.openPage(i).use { it.width.toFloat() to it.height.toFloat() } }
     val count get() = sizes.size
@@ -176,7 +195,17 @@ fun pdfDisplayName(ctx: Context, uri: Uri, path: String?): String {
     return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Document.pdf"
 }
 
-private enum class PdfSheet { None, Signatures, Pad, Stamps }
+private enum class PdfSheet { None, Signatures, Pad, Stamps, Fields }
+
+private sealed class PdfDialog {
+    class NewNote(val page: Int, val at: Pt) : PdfDialog()
+    class NewText(val page: Int, val at: Pt, val annot: Boolean) : PdfDialog()
+    class EditItem(val item: PdfItem) : PdfDialog()
+    class EditLine(val page: Int, val line: TextLine) : PdfDialog()
+    class Field(val field: FormField) : PdfDialog()
+    class Show(val text: String) : PdfDialog()
+    object Leave : PdfDialog()
+}
 
 @Composable
 fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
@@ -200,18 +229,32 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
     val current = doc
     DisposableEffect(current) { onDispose { current?.close() } }
 
+    val ui = remember { PdfEditorUi() }
+    // PdfBox working copy: annotations, form fields and text positions. Opened in the background.
+    var session by remember { mutableStateOf<PdfSession?>(null) }
+    var sessionError by remember { mutableStateOf<Throwable?>(null) }
+    var sessionLoading by remember { mutableStateOf(true) }
+    var wantEdit by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            val s = session
+            if (s != null) CoroutineScope(pdfBoxThread).launch { s.discard() }
+        }
+    }
+
     var bars by remember { mutableStateOf(true) }
-    var marking by remember { mutableStateOf(false) }
-    val marks = remember { mutableStateListOf<Mark>() }
-    var selected by remember { mutableStateOf<Long?>(null) }
     var sheet by remember { mutableStateOf(PdfSheet.None) }
-    var saving by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<PdfDialog?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var organizing by remember { mutableStateOf(false) }
 
     val list = rememberLazyListState()
     var scale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var viewW by remember { mutableFloatStateOf(1f) }
     var viewH by remember { mutableFloatStateOf(1f) }
+
+    fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
 
     fun openElsewhere() {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(if (path != null) LocalShareUri.of(ctx, path!!) else uri, "application/pdf")
@@ -228,60 +271,195 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
         runCatching { ctx.startActivity(Intent.createChooser(i, null)) }
     }
 
-    /** Where a new signature or stamp lands: the middle of what's on screen. */
-    fun place(bmp: Bitmap, width: Float) {
-        val d = doc ?: return
+    fun enterEdit() {
+        val s = session
+        when {
+            s != null -> {
+                ui.reset()
+                ui.editing = true
+                bars = true
+                if (s.xfa) toast("This form uses XFA, so its fields can't be filled here.")
+                else if (s.signed) toast("Saving changes will invalidate this PDF's digital signature.")
+            }
+            sessionLoading -> { wantEdit = true; busy = true }
+            sessionError is PdfLockedException -> toast("This PDF is protected with a password, so it can't be edited.")
+            else -> toast("This PDF can't be edited.")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val r = withContext(pdfBoxThread) { runCatching { PdfSession.open(ctx, startUri, startPath) } }
+        sessionLoading = false
+        r.onSuccess { s ->
+            session = s
+            ui.model.load(s.annotations, s.fields)
+        }.onFailure { sessionError = it }
+        if (wantEdit) { wantEdit = false; busy = false; enterEdit() }
+    }
+
+    fun exitEdit() {
+        ui.model.discard()
+        ui.reset()
+        ui.editing = false
+        sheet = PdfSheet.None
+    }
+
+    /** Saves edits (and a new page order, if given), then reopens the saved file. */
+    fun save(asCopy: Boolean, pages: List<PageRef>? = null, merged: List<File> = emptyList(), after: () -> Unit = {}) {
+        val s = session ?: return
+        if (busy) return
+        val d = doc
+        busy = true
+        ui.selected = null
+        val plan = PdfPlan(ui.model.items, ui.model.baseline, ui.model.fields, pages, merged)
+        scope.launch {
+            if (d != null) withContext(pdfThread) { d.closeNow() }
+            val r = withContext(pdfBoxThread) { runCatching { PdfSave.save(ctx, uri, path, title, s.work, plan, asCopy) } }
+            r.onSuccess { res ->
+                val ns = withContext(pdfBoxThread) {
+                    s.discard()
+                    runCatching { PdfSession.from(ctx, res.work) }.getOrElse { res.work.delete(); null }
+                }
+                session = ns
+                ui.texts.clear()
+                ui.model.load(ns?.annotations ?: emptyList(), ns?.fields ?: emptyList())
+                if (res.newPath != null) {
+                    path = res.newPath
+                    uri = Uri.fromFile(File(res.newPath))
+                    toast(if (asCopy) "Saved a copy as “${File(res.newPath).name}”" else "Saved a copy to Downloads")
+                } else toast("Saved")
+                if (ns == null) { ui.reset(); ui.editing = false }
+                after()
+            }.onFailure {
+                toast("Couldn't save this PDF. The original wasn't changed.")
+            }
+            busy = false
+            doc = null
+            gen++
+        }
+    }
+
+    fun extract(refs: List<PageRef>, merged: List<File>) {
+        val s = session ?: return
+        busy = true
+        scope.launch {
+            val r = withContext(pdfBoxThread) { runCatching { PdfSave.extract(ctx, path, title, s.work, refs, merged) } }
+            busy = false
+            r.onSuccess { p -> toast("Saved “${File(p).name}” in ${File(p).parentFile?.name ?: "Downloads"}") }
+                .onFailure { toast("Couldn't extract these pages.") }
+        }
+    }
+
+    fun leaveEdit() {
+        if (busy) return
+        if (ui.model.dirty) dialog = PdfDialog.Leave else exitEdit()
+    }
+
+    /** The page and point in the middle of the screen, where new signatures, images and text land. */
+    fun centerOfView(): Pair<Int, Pt>? {
+        val d = doc ?: return null
         val mid = viewH / 2
         val info = list.layoutInfo.visibleItemsInfo
-        val it = info.firstOrNull { mid >= it.offset && mid <= it.offset + it.size } ?: info.firstOrNull() ?: return
-        val cy = ((mid - it.offset) / it.size).coerceIn(0.1f, 0.9f)
-        val cx = ((panX + viewW / 2) / (viewW * scale)).coerceIn(0.1f, 0.9f)
+        val it = info.firstOrNull { mid >= it.offset && mid <= it.offset + it.size } ?: info.firstOrNull() ?: return null
         val (pw, ph) = d.sizes[it.index]
-        val w = min(width, 0.9f)
-        val m = Mark(System.nanoTime(), it.index, bmp, cx, cy.coerceAtMost(1f - (w * pw / ph * bmp.height / bmp.width) / 2), w)
-        marks.add(m)
-        selected = m.id
+        val fy = ((mid - it.offset) / it.size).coerceIn(0.1f, 0.9f)
+        val fx = ((panX + viewW / 2) / (viewW * scale)).coerceIn(0.1f, 0.9f)
+        return it.index to Pt(fx * pw, fy * ph)
     }
 
-    fun update(id: Long, f: (Mark) -> Mark) {
-        val i = marks.indexOfFirst { it.id == id }
-        if (i >= 0) marks[i] = f(marks[i])
-    }
-
-    fun finishMarkup() {
+    fun placePicture(bmp: Bitmap, frac: Float) {
         val d = doc ?: return
-        if (marks.isEmpty()) { marking = false; return }
-        saving = true
-        selected = null
+        val (pi, at) = centerOfView() ?: return
+        val (pw, ph) = d.sizes[pi]
+        val w = min(frac, 0.9f) * pw
+        val h = w * bmp.height / bmp.width.coerceAtLeast(1)
+        val l = (at.x - w / 2).coerceIn(0f, max(0f, pw - w))
+        val t = (at.y - h / 2).coerceIn(0f, max(0f, ph - h))
+        val item = PdfItem.Picture(PdfIds.next(), pi, PBox(l, t, l + w, t + h), bmp)
+        ui.model.add(item)
+        ui.tool = Tool.Select
+        ui.selected = item.id
+    }
+
+    fun placeText(text: String) {
+        val (pi, at) = centerOfView() ?: return
+        val st = ui.style
+        val item = PdfItem.TextBox(PdfIds.next(), pi, PBox(at.x, at.y, at.x, at.y), text, st.size, st.color(Tool.AddText), st.font, st.bold, annot = false)
+            .withText(text)
+        val moved = item.moved(-item.box.w / 2, -item.box.h / 2)
+        ui.model.add(moved)
+        ui.tool = Tool.Select
+        ui.selected = moved.id
+    }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked: Uri? ->
+        if (picked == null) return@rememberLauncherForActivityResult
+        busy = true
         scope.launch {
-            val all = marks.toList()
-            val r = withContext(pdfThread) {
-                d.closeNow()
-                runCatching { PdfMarkup.save(ctx, uri, path, title, all) }
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, picked)) { dec, info, _ ->
+                        dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val k = min(1f, 2000f / max(info.size.width, info.size.height).coerceAtLeast(1))
+                        if (k < 1f) dec.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
+                    }
+                }.getOrNull()
             }
-            saving = false
-            r.onSuccess { newPath ->
-                marks.clear()
-                marking = false
-                if (newPath != null) {
-                    Toast.makeText(ctx, "Saved a copy to Downloads", Toast.LENGTH_SHORT).show()
-                    path = newPath
-                    uri = Uri.fromFile(File(newPath))
-                }
-                doc = null
-                gen++
-            }.onFailure {
-                Toast.makeText(ctx, "Couldn't save this PDF.", Toast.LENGTH_SHORT).show()
-                doc = null
-                gen++
+            busy = false
+            if (bmp != null) placePicture(bmp, 0.5f) else toast("Couldn't open that image.")
+        }
+    }
+
+    ui.onTapLine = { page, line ->
+        when {
+            line != null -> dialog = PdfDialog.EditLine(page, line)
+            ui.texts[page] == null -> toast("Reading the text on this page…")
+            else -> toast("No editable text here. Scanned pages are images, not text.")
+        }
+    }
+    ui.onEditItem = { item ->
+        if (item is PdfItem.TextBox || item is PdfItem.Note || item is PdfItem.Markup || item is PdfItem.TextEdit) dialog = PdfDialog.EditItem(item)
+    }
+    ui.onNewNote = { page, at -> dialog = PdfDialog.NewNote(page, at) }
+    ui.onNewText = { page, at, annot -> dialog = PdfDialog.NewText(page, at, annot) }
+    ui.onShowNote = { text -> dialog = PdfDialog.Show(text) }
+    ui.onField = { f, w ->
+        if (!f.readOnly) {
+            val v = ui.model.valueOf(f)
+            when (f.kind) {
+                FieldKind.Check -> ui.model.setField(f.name, if (v.isNotEmpty() && v != "Off") "Off" else (w.on ?: "Yes"))
+                FieldKind.Radio -> if (w.on != null) ui.model.setField(f.name, if (v == w.on) "Off" else w.on) else dialog = PdfDialog.Field(f)
+                else -> dialog = PdfDialog.Field(f)
             }
         }
     }
 
-    // Back closes an open sheet, then leaves Markup, and only then closes the PDF.
-    androidx.activity.compose.BackHandler(enabled = sheet != PdfSheet.None || marking) {
-        if (sheet != PdfSheet.None) sheet = PdfSheet.None
-        else if (!saving) { marks.clear(); selected = null; marking = false }
+    // Rebuilt each time so the lambdas see the current file name and session.
+    val actions =
+        EditActions(
+            signature = { sheet = if (Signatures.list(ctx).isEmpty()) PdfSheet.Pad else PdfSheet.Signatures },
+            stamp = { sheet = PdfSheet.Stamps },
+            image = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            date = { placeText(SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date())) },
+            fields = { sheet = PdfSheet.Fields },
+            pages = { if (doc != null) { ui.selected = null; organizing = true } },
+            saveCopy = { save(true) },
+            hasForm = { ui.model.formFields.isNotEmpty() },
+        )
+
+    // Back steps out one level at a time: dialog, sheet, Pages, selection, tool, tool group, edit mode, then the PDF.
+    androidx.activity.compose.BackHandler(enabled = dialog != null || sheet != PdfSheet.None || organizing || ui.editing) {
+        when {
+            dialog != null -> dialog = null
+            sheet != PdfSheet.None -> sheet = PdfSheet.None
+            organizing -> organizing = false
+            busy -> {}
+            ui.textSel != null -> ui.textSel = null
+            ui.selected != null -> ui.selected = null
+            ui.cat != null && ui.tool != Tool.Select && ui.tool != Tool.EditText && ui.tool != Tool.Fill -> ui.tool = Tool.Select
+            ui.cat != null -> ui.reset()
+            else -> leaveEdit()
+        }
     }
 
     Box(Modifier.fillMaxSize().background(if (c.dark) Color(0xFF1C1C1E) else Color(0xFFE5E5EA))) {
@@ -299,7 +477,7 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
             val topPad = with(density) { statusTop.toDp() } + 72.dp
             BoxWithConstraints(
                 Modifier.fillMaxSize().clipToBounds()
-                    .pointerInput(d, marking) {
+                    .pointerInput(d) {
                         val decay = splineBasedDecay<Float>(this)
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -324,7 +502,7 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                                     val dy = (list.firstVisibleItemScrollOffset + cen.y) * (f - 1) - pan.y
                                     list.dispatchRawDelta(dy)
                                     ev.changes.forEach { it.consume() }
-                                } else if (!marking && !pinched && scale > 1.01f) {
+                                } else if (!pinched && scale > 1.01f && !(ui.editing && (ui.tool.draws || ui.dragging))) {
                                     val ch = pressed[0]
                                     vt.addPosition(ch.uptimeMillis, ch.position)
                                     if (!panning && (ch.position - down.position).getDistance() > viewConfiguration.touchSlop) panning = true
@@ -354,9 +532,9 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                             }
                         }
                     }
-                    .pointerInput(d, marking) {
+                    .pointerInput(d) {
                         detectTapGestures(
-                            onTap = { if (marking) selected = null else bars = !bars },
+                            onTap = { if (!ui.editing) bars = !bars },
                             onDoubleTap = { pos ->
                                 if (scale > 1.01f) { scale = 1f; panX = 0f }
                                 else {
@@ -372,23 +550,20 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                 viewW = constraints.maxWidth.toFloat()
                 viewH = constraints.maxHeight.toFloat()
                 val baseW = min(constraints.maxWidth, 1600)
+                val s = session
                 LazyColumn(
                     state = list,
+                    userScrollEnabled = !(ui.editing && ui.tool.draws),
                     modifier = Modifier.fillMaxSize().layout { m, cons ->
                         val cw = (cons.maxWidth * scale).roundToInt()
                         val p = m.measure(cons.copy(minWidth = cw, maxWidth = cw))
                         layout(cons.maxWidth, p.height) { p.place(-panX.roundToInt(), 0) }
                     },
-                    contentPadding = PaddingValues(top = topPad, bottom = 120.dp),
+                    contentPadding = PaddingValues(top = topPad, bottom = if (ui.editing) 220.dp else 120.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(d.count, key = { it }) { i ->
-                        PdfPage(d, i, baseW, scale, marks, selected, marking,
-                            onSelect = { selected = it },
-                            onMove = { id, dx, dy -> update(id) { m -> m.copy(cx = (m.cx + dx).coerceIn(0f, 1f), cy = (m.cy + dy).coerceIn(0f, 1f)) } },
-                            onResize = { id, dw -> update(id) { m -> m.copy(w = (m.w + dw).coerceIn(0.06f, 1f)) } },
-                            onDelete = { id -> marks.removeAll { it.id == id }; selected = null },
-                        )
+                        PdfPage(d, i, baseW, scale, ui, s)
                     }
                 }
             }
@@ -406,7 +581,7 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                 if (list.isScrollInProgress) showPage = true else { delay(1200); showPage = false }
             }
             AnimatedVisibility(
-                showPage && d.count > 1 && !marking, enter = fadeIn(), exit = fadeOut(),
+                showPage && d.count > 1 && !ui.editing, enter = fadeIn(), exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 20.dp),
             ) {
                 val (bg, border, fg) = glass()
@@ -418,42 +593,42 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
             }
         }
 
-        AnimatedVisibility(bars || marking, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            if (marking) {
-                ScreenTopBar(title, true, onBack = null, leading = {
-                    GlassPill("Cancel") { marks.clear(); selected = null; marking = false }
+        AnimatedVisibility(bars || ui.editing, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+            if (ui.editing) {
+                ScreenTopBar(title, false, onBack = null, leading = {
+                    GlassCircle(PdfIcons.Close, enabled = !busy) { leaveEdit() }
                 }) {
-                    GlassPill("Done", color = c.accent, enabled = !saving) { finishMarkup() }
+                    GlassCircle(PdfIcons.Undo, enabled = ui.model.canUndo && !busy) { ui.selected = null; ui.model.undo() }
+                    GlassCircle(PdfIcons.Redo, enabled = ui.model.canRedo && !busy) { ui.selected = null; ui.model.redo() }
+                    GlassPill("Save", color = c.accent, enabled = ui.model.dirty && !busy) { save(false) }
                 }
             } else {
                 ScreenTopBar(title, true, onBack = onClose) {
-                    if (doc != null) GlassCircle(IosIcons.Pencil) { marking = true; bars = true }
+                    if (doc != null) GlassCircle(IosIcons.Pencil) { enterEdit() }
                     GlassCircle(IosIcons.Share) { share() }
                     GlassCircle(IosIcons.More) { openElsewhere() }
                 }
             }
         }
 
-        if (marking) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                GlassPill("Signature") { sheet = if (Signatures.list(ctx).isEmpty()) PdfSheet.Pad else PdfSheet.Signatures }
-                GlassPill("Stamp") { sheet = PdfSheet.Stamps }
-            }
+        if (ui.editing && doc != null) {
+            EditBars(ui, actions, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp))
         }
 
-        if (saving) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)).blockTouches(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White)
-            }
+        val od = doc
+        if (organizing && od != null) {
+            PdfPagesScreen(
+                od,
+                onCancel = { organizing = false },
+                onDone = { refs, files -> save(false, refs, files) { organizing = false } },
+                onExtract = { refs, files -> extract(refs, files) },
+            )
         }
 
         when (sheet) {
             PdfSheet.Signatures -> SignaturesSheet(
                 onDismiss = { sheet = PdfSheet.None },
-                onPick = { bmp -> sheet = PdfSheet.None; place(bmp, 0.35f) },
+                onPick = { bmp -> sheet = PdfSheet.None; placePicture(bmp, 0.35f) },
                 onNew = { sheet = PdfSheet.Pad },
             )
             PdfSheet.Pad -> SignaturePad(
@@ -461,14 +636,96 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                 onDone = { bmp ->
                     Signatures.add(ctx, bmp)
                     sheet = PdfSheet.None
-                    place(bmp, 0.35f)
+                    placePicture(bmp, 0.35f)
                 },
             )
             PdfSheet.Stamps -> StampsSheet(
                 onDismiss = { sheet = PdfSheet.None },
-                onPick = { bmp -> sheet = PdfSheet.None; place(bmp, 0.32f) },
+                onPick = { bmp -> sheet = PdfSheet.None; placePicture(bmp, 0.32f) },
             )
+            PdfSheet.Fields -> Sheet("Form Fields", onDismiss = { sheet = PdfSheet.None }) {
+                FieldsList(ui) { f -> dialog = PdfDialog.Field(f) }
+            }
             PdfSheet.None -> {}
+        }
+
+        when (val dg = dialog) {
+            is PdfDialog.NewNote -> PdfTextDialog("Comment", "", "Add", onDismiss = { dialog = null }) { t ->
+                dialog = null
+                val n = PdfItem.Note(PdfIds.next(), dg.page, Pt(dg.at.x - 10f, dg.at.y - 10f), t, ui.style.color(Tool.Note))
+                ui.model.add(n)
+                ui.selected = n.id
+            }
+            is PdfDialog.NewText -> PdfTextDialog(if (dg.annot) "Text Box" else "Add Text", "", "Add", onDismiss = { dialog = null }) { t ->
+                dialog = null
+                val st = ui.style
+                val tool = if (dg.annot) Tool.TextBox else Tool.AddText
+                val top = dg.at.y - TextLayout.firstBaseline(st.size) + st.size * 0.35f
+                val item = PdfItem.TextBox(PdfIds.next(), dg.page, PBox(dg.at.x, top, dg.at.x, top), t, st.size, st.color(tool), st.font, st.bold, dg.annot)
+                    .withText(t)
+                ui.model.add(item)
+                ui.selected = item.id
+            }
+            is PdfDialog.EditItem -> {
+                val it = dg.item
+                val (ttl, initial) = when (it) {
+                    is PdfItem.TextBox -> "Edit Text" to it.text
+                    is PdfItem.TextEdit -> "Edit Text" to it.text
+                    is PdfItem.Note -> "Comment" to it.text
+                    is PdfItem.Markup -> "Comment" to it.note
+                    else -> "" to ""
+                }
+                PdfTextDialog(ttl, initial, "Done", allowEmpty = true, onDismiss = { dialog = null }) { t ->
+                    dialog = null
+                    val now = ui.model.items.firstOrNull { x -> x.id == it.id } ?: return@PdfTextDialog
+                    when (now) {
+                        is PdfItem.TextBox -> if (t.isBlank()) { ui.model.remove(now.id); ui.selected = null } else ui.model.replace(now.withText(t))
+                        is PdfItem.TextEdit -> if (t == now.original) { ui.model.remove(now.id); ui.selected = null } else ui.model.replace(now.copy(text = t))
+                        is PdfItem.Note -> ui.model.replace(now.copy(text = t))
+                        is PdfItem.Markup -> ui.model.replace(now.copy(note = t))
+                        else -> {}
+                    }
+                }
+            }
+            is PdfDialog.EditLine -> PdfTextDialog("Edit Text", dg.line.text, "Done", onDismiss = { dialog = null }) { t ->
+                dialog = null
+                val l = dg.line
+                if (t == l.text) return@PdfTextDialog
+                val pw = doc?.sizes?.getOrNull(dg.page)?.first ?: return@PdfTextDialog
+                val bg = sampleBackground(doc?.cache?.get(dg.page), pw, l.box)
+                val item = PdfItem.TextEdit(PdfIds.next(), dg.page, l.box, l.baseline, l.x, t, l.text, l.size, l.color, l.font, l.bold, l.italic, bg)
+                ui.model.add(item)
+                ui.selected = item.id
+            }
+            is PdfDialog.Field -> {
+                val f = dg.field
+                val v = ui.model.valueOf(f)
+                when (f.kind) {
+                    FieldKind.Text -> PdfTextDialog(f.label, v, "Done", multiline = f.multiline, allowEmpty = true, onDismiss = { dialog = null }) { t ->
+                        dialog = null
+                        if (t != v) ui.model.setField(f.name, t)
+                    }
+                    FieldKind.Radio, FieldKind.Choice -> ChoiceDialog(f.label, f.options, v, onDismiss = { dialog = null }) { o ->
+                        dialog = null
+                        if (o != v) ui.model.setField(f.name, o)
+                    }
+                    FieldKind.Check -> { dialog = null }
+                }
+            }
+            is PdfDialog.Show -> NoteDialog(dg.text) { dialog = null }
+            PdfDialog.Leave -> SaveChangesDialog(
+                title,
+                onSave = { dialog = null; save(false) { exitEdit() } },
+                onDiscard = { dialog = null; exitEdit() },
+                onCancel = { dialog = null },
+            )
+            null -> {}
+        }
+
+        if (busy) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)).blockTouches(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color.White)
+            }
         }
     }
 }
@@ -480,10 +737,7 @@ private object LocalShareUri {
 }
 
 @Composable
-private fun PdfPage(
-    d: PdfDoc, i: Int, baseW: Int, scale: Float, marks: List<Mark>, selected: Long?, marking: Boolean,
-    onSelect: (Long) -> Unit, onMove: (Long, Float, Float) -> Unit, onResize: (Long, Float) -> Unit, onDelete: (Long) -> Unit,
-) {
+private fun PdfPage(d: PdfDoc, i: Int, baseW: Int, scale: Float, ui: PdfEditorUi, session: PdfSession?) {
     val (pw, ph) = d.sizes[i]
     var base by remember(d, i) { mutableStateOf(d.cache.get(i)) }
     var sharp by remember(d, i) { mutableStateOf<Bitmap?>(null) }
@@ -501,7 +755,12 @@ private fun PdfPage(
         if (w * h > maxPx) w = sqrt(maxPx * pw / ph).toInt()
         d.render(i, w)?.let { sharp = it }
     }
-    BoxWithConstraints(
+    // Text positions for highlighting and Edit Text, read with PdfBox when one of those tools is on.
+    val wantsText = ui.editing && (ui.tool.wantsText || ui.tool == Tool.Select)
+    LaunchedEffect(wantsText, i, session) {
+        if (wantsText && session != null && ui.texts[i] == null) ui.texts[i] = withContext(pdfBoxThread) { session.text(i) }
+    }
+    Box(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp).aspectRatio(pw / ph)
             .shadow(2.dp, RoundedCornerShape(2.dp)).background(Color.White),
     ) {
@@ -509,70 +768,10 @@ private fun PdfPage(
         if (bmp != null) {
             Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
         }
-        val boxW = constraints.maxWidth.toFloat()
-        val boxH = constraints.maxHeight.toFloat()
-        for (m in marks) if (m.page == i) {
-            androidx.compose.runtime.key(m.id) {
-                MarkView(m, boxW, boxH, pw, ph, selected == m.id, marking, onSelect, onMove, onResize, onDelete)
-            }
-        }
+        PageOverlay(ui, i, pw, ph, Modifier.fillMaxSize())
     }
 }
 
-@Composable
-private fun MarkView(
-    m: Mark, boxW: Float, boxH: Float, pw: Float, ph: Float, isSelected: Boolean, marking: Boolean,
-    onSelect: (Long) -> Unit, onMove: (Long, Float, Float) -> Unit, onResize: (Long, Float) -> Unit, onDelete: (Long) -> Unit,
-) {
-    val c = LocalIos.current
-    val density = LocalDensity.current
-    val margin = 16.dp
-    val marginPx = with(density) { margin.toPx() }
-    val wPx = m.w * boxW
-    val hPx = wPx * m.bmp.height / m.bmp.width
-    val img = remember(m.bmp) { m.bmp.asImageBitmap() }
-    Box(
-        Modifier
-            .offset { IntOffset((m.cx * boxW - wPx / 2 - marginPx).roundToInt(), (m.cy * boxH - hPx / 2 - marginPx).roundToInt()) }
-            .size(with(density) { (wPx + marginPx * 2).toDp() }, with(density) { (hPx + marginPx * 2).toDp() })
-            .then(
-                if (marking) Modifier
-                    .pointerInput(m.id, boxW, boxH) {
-                        detectDragGestures(onDragStart = { onSelect(m.id) }) { ch, drag ->
-                            ch.consume()
-                            onMove(m.id, drag.x / boxW, drag.y / boxH)
-                        }
-                    }
-                    .pointerInput(m.id) { detectTapGestures { onSelect(m.id) } }
-                else Modifier,
-            ),
-    ) {
-        Image(
-            img, null,
-            Modifier.padding(margin).fillMaxSize()
-                .then(if (isSelected && marking) Modifier.border(1.dp, c.accent, RoundedCornerShape(3.dp)) else Modifier),
-        )
-        if (isSelected && marking) {
-            // Delete, top-left.
-            Box(
-                Modifier.align(Alignment.TopStart).padding(3.dp).size(26.dp).clip(CircleShape).background(c.red)
-                    .pointerInput(m.id) { detectTapGestures { onDelete(m.id) } },
-                contentAlignment = Alignment.Center,
-            ) { Box(Modifier.size(width = 12.dp, height = 2.dp).background(Color.White)) }
-            // Resize, bottom-right.
-            Box(
-                Modifier.align(Alignment.BottomEnd).padding(3.dp).size(26.dp).clip(CircleShape).background(c.accent)
-                    .border(2.dp, Color.White, CircleShape)
-                    .pointerInput(m.id, boxW) {
-                        detectDragGestures { ch, drag ->
-                            ch.consume()
-                            onResize(m.id, 2 * drag.x / boxW)
-                        }
-                    },
-            )
-        }
-    }
-}
 
 @Composable
 private fun Sheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {

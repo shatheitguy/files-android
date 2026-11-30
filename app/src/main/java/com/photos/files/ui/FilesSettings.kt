@@ -8,6 +8,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
@@ -131,6 +133,7 @@ fun FilesSettingsScreen(about: Boolean) {
                 }
             }
         }
+        item { AppLockSettings("Files") }
         item {
             SettingsGroup(
                 header = "Privacy",
@@ -142,5 +145,45 @@ fun FilesSettingsScreen(about: Boolean) {
             }
         }
         commonSettings("Files", prefs)
+    }
+}
+
+/** Lock the app with the phone's fingerprint, face, PIN, pattern or password. */
+@Composable
+fun AppLockSettings(app: String) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val act = remember {
+        var c: android.content.Context? = ctx
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+        c as? android.app.Activity
+    }
+    var on by remember { mutableStateOf(com.photos.files.AppLock.enabled(ctx)) }
+    var after by remember { mutableStateOf(com.photos.files.AppLock.after(ctx)) }
+    val available = remember { com.photos.files.AppLock.available(ctx) }
+    SettingsGroup(
+        header = "App Lock",
+        footer = if (!available) "Set up a fingerprint, face unlock, PIN, pattern or password in your phone's settings to use App Lock."
+        else "$app asks for your fingerprint, face, PIN, pattern or password when you open it.",
+    ) {
+        SettingsToggle("Lock $app", on, last = !on) { want ->
+            if (!available) {
+                android.widget.Toast.makeText(ctx, "Set up a screen lock in your phone's settings first.", android.widget.Toast.LENGTH_SHORT).show()
+                return@SettingsToggle
+            }
+            val a = act ?: return@SettingsToggle
+            com.photos.files.AppLock.setEnabled(a, want) { ok -> if (ok) on = want }
+        }
+        if (on) {
+            com.photos.files.AppLock.After.entries.forEachIndexed { i, opt ->
+                SettingsRow(
+                    opt.label, chevron = false,
+                    last = i == com.photos.files.AppLock.After.entries.lastIndex,
+                    trailing = { if (after == opt) Text("✓", fontSize = 17.sp, color = systemAccent()) },
+                ) {
+                    after = opt
+                    com.photos.files.AppLock.setAfter(ctx, opt)
+                }
+            }
+        }
     }
 }

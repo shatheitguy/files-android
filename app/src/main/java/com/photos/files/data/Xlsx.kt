@@ -8,13 +8,45 @@ import java.util.TreeMap
 
 class XCell(var v: XVal, var f: String?, var s: Int) {
     var dirty = false
+    /** Array formulas: the area the array covers (t="array" ref=""). */
+    var arrayRef: String? = null
     /** Shared-formula group this cell belongs to (kept as a group unless its formula is typed over). */
     var sharedSi: String? = null
     /** Set on the first cell of a shared-formula group: the area the group covers. */
     var sharedRef: String? = null
     /** Array / data-table formulas: shown as saved, never recalculated here. */
     var fixed = false
+
+    fun copy(): XCell = XCell(v, f, s).also {
+        it.dirty = dirty; it.arrayRef = arrayRef; it.sharedSi = sharedSi; it.sharedRef = sharedRef; it.fixed = fixed
+    }
 }
+
+/** One side of a cell border: line weight in pixels and colour. */
+class XSide(val w: Float, val color: Int, val dashed: Boolean = false)
+
+/** A rectangle of cells, zero-based and inclusive. */
+data class XRange(val r1: Int, val c1: Int, val r2: Int, val c2: Int) {
+    val rows get() = r2 - r1 + 1
+    val cols get() = c2 - c1 + 1
+    val single get() = r1 == r2 && c1 == c2
+    fun contains(r: Int, c: Int) = r in r1..r2 && c in c1..c2
+    fun intersects(o: XRange) = r1 <= o.r2 && o.r1 <= r2 && c1 <= o.c2 && o.c1 <= c2
+    fun ref(): String = if (single) XRef.name(r1, c1) else XRef.name(r1, c1) + ":" + XRef.name(r2, c2)
+
+    companion object {
+        fun of(r1: Int, c1: Int, r2: Int, c2: Int) = XRange(minOf(r1, r2), minOf(c1, c2), maxOf(r1, r2), maxOf(c1, c2))
+        fun parse(ref: String): XRange? {
+            val parts = ref.trim().split(':')
+            val a = XRef.parse(parts[0]) ?: return null
+            val b = if (parts.size > 1) XRef.parse(parts[1]) ?: return null else a
+            return of(a.first, a.second, b.first, b.second)
+        }
+    }
+}
+
+/** A raw <col> definition: 1-based min/max and its other attributes, kept as written. */
+class XColDef(val min: Int, val max: Int, val attrs: List<Pair<String, String>>)
 
 class XStyle(
     val numFmt: String = "General",
@@ -27,6 +59,10 @@ class XStyle(
     val hAlign: String? = null,
     val sizePt: Float = 11f,
     val wrap: Boolean = false,
+    val vAlign: String? = null,
+    val font: String? = null,
+    /** Left, top, right, bottom. */
+    val border: Array<XSide?>? = null,
 )
 
 class XSheet(val name: String, val part: String, val hidden: Boolean) {
@@ -40,6 +76,19 @@ class XSheet(val name: String, val part: String, val hidden: Boolean) {
     var defRowH = 20f
     var touched = false
     var truncated = false
+    /** Merged areas. */
+    val merges = ArrayList<XRange>()
+    /** Each row's own attributes (height, style…) other than r and spans. */
+    val rowAttrs = HashMap<Int, List<Pair<String, String>>>()
+    val colDefs = ArrayList<XColDef>()
+    /** Rows or columns were inserted, deleted or sorted: the whole sheetData is written from memory. */
+    var rewrite = false
+    var mergesChanged = false
+    var colsChanged = false
+    /** Row/column inserts and deletes so far, applied to range attributes elsewhere in the sheet on save. */
+    val shifts = ArrayList<XShiftOp>()
+
+    fun mergeAt(r: Int, c: Int): XRange? = if (merges.isEmpty()) null else merges.firstOrNull { it.contains(r, c) }
 
     fun get(r: Int, c: Int): XCell? = cells[key(r, c)]
 
@@ -56,7 +105,16 @@ class XSheet(val name: String, val part: String, val hidden: Boolean) {
     }
 }
 
-class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles: List<XStyle>, val date1904: Boolean) {
+class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, var styles: List<XStyle>, val date1904: Boolean) {
+    var theme: Map<String, Int> = Ox.defaultTheme
+    var stylesPart: String? = null
+
+    /** Reads the cell styles again after they changed. */
+    fun reloadStyles() {
+        val sp = stylesPart ?: return
+        runCatching { readStyles(pkg, sp, theme) }.getOrNull()?.let { styles = it }
+    }
+
     private val parsed = HashMap<String, XFormula.Node?>()
 
     fun style(s: Int): XStyle = styles.getOrNull(s) ?: styles.firstOrNull() ?: XStyle()
@@ -209,7 +267,12 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
         w.append(">")
         if (f != null) {
             val si = cell.sharedSi
+            val ar = cell.arrayRef
             when {
+                ar != null -> {
+                    w.append("<").append(p).append("f t=\"array\" ref=\"").append(ar).append("\">")
+                    Ox.escText(f, w); w.append("</").append(p).append("f>")
+                }
                 si != null && cell.sharedRef != null -> {
                     w.append("<").append(p).append("f t=\"shared\" ref=\"").append(cell.sharedRef!!).append("\" si=\"").append(si).append("\">")
                     Ox.escText(f, w); w.append("</").append(p).append("f>")
@@ -233,30 +296,48 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
         w.append("</").append(p).append("c>")
     }
 
+    private val afterMerges = setOf(
+        "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup",
+        "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing",
+        "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst",
+    )
+    private val afterCols = setOf("sheetData")
+    private val rangeAttrs = setOf("ref", "sqref", "activeCell", "topLeftCell")
+
     /** Streams the sheet's XML through, swapping in changed cells and adding new ones. */
     private fun writeSheet(sh: XSheet, out: OutputStream) {
         val pending = TreeMap<Int, TreeMap<Int, XCell>>()
-        for ((k, cell) in sh.cells) if (cell.dirty) pending.getOrPut(XSheet.row(k)) { TreeMap() }[XSheet.col(k)] = cell
+        if (sh.rewrite) {
+            for ((k, cell) in sh.cells) pending.getOrPut(XSheet.row(k)) { TreeMap() }[XSheet.col(k)] = cell
+            for (r in sh.rowAttrs.keys) pending.getOrPut(r) { TreeMap() }
+        } else {
+            for ((k, cell) in sh.cells) if (cell.dirty) pending.getOrPut(XSheet.row(k)) { TreeMap() }[XSheet.col(k)] = cell
+        }
         val w = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
         val src = pkg.stream(sh.part) ?: error("missing sheet")
         src.use { input ->
             val x = Ox.pull(input)
             var p = ""
             var inData = false
+            var dataDone = false
             var rowCells: TreeMap<Int, XCell>? = null
             var curRow = -1
             var lastRow = -1
             var lastCol = -1
             var depth = 0
             var dataDepth = -1
+            var mergesWritten = !sh.mergesChanged
+            var colsWritten = !sh.colsChanged
 
             fun writeStart(empty: Boolean, skipAttr: String? = null, override: Pair<String, String>? = null) {
                 w.write("<"); w.write(x.name)
                 for (i in 0 until x.attributeCount) {
                     val n = x.getAttributeName(i)
                     if (n == skipAttr) continue
+                    var v = if (override != null && n == override.first) override.second else x.getAttributeValue(i)
+                    if (!inData && override == null && sh.shifts.isNotEmpty() && depth >= 1 && Ox.local(n) in rangeAttrs) v = XShift.refList(v, sh.shifts)
                     w.write(" "); w.write(n); w.write("=\"")
-                    Ox.escAttr(if (override != null && n == override.first) override.second else x.getAttributeValue(i), w)
+                    Ox.escAttr(v, w)
                     w.write("\"")
                 }
                 w.write(if (empty) "/>" else ">")
@@ -264,8 +345,12 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
             fun writeRow(r: Int, cells: Map<Int, XCell>) {
                 val sb = StringBuilder()
                 for ((c, cell) in cells) writeCell(sb, p, r, c, cell)
-                if (sb.isEmpty()) return
-                w.write("<${p}row r=\"${r + 1}\">"); w.write(sb.toString()); w.write("</${p}row>")
+                val attrs = if (sh.rewrite) sh.rowAttrs[r] else null
+                if (sb.isEmpty() && attrs == null) return
+                w.write("<${p}row r=\"${r + 1}\"")
+                attrs?.forEach { (k, v) -> w.write(" "); w.write(k); w.write("=\""); Ox.escAttr(v, w); w.write("\"") }
+                if (sb.isEmpty()) { w.write("/>"); return }
+                w.write(">"); w.write(sb.toString()); w.write("</${p}row>")
             }
             fun flushRowsBefore(r: Int) {
                 while (pending.isNotEmpty() && pending.firstKey() < r) { val e = pending.pollFirstEntry()!!; writeRow(e.key, e.value) }
@@ -285,6 +370,24 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                     }
                 }
             }
+            fun writeMerges() {
+                mergesWritten = true
+                if (sh.merges.isEmpty()) return
+                w.write("<${p}mergeCells count=\"${sh.merges.size}\">")
+                for (m in sh.merges) w.write("<${p}mergeCell ref=\"${m.ref()}\"/>")
+                w.write("</${p}mergeCells>")
+            }
+            fun writeCols() {
+                colsWritten = true
+                if (sh.colDefs.isEmpty()) return
+                w.write("<${p}cols>")
+                for (d in sh.colDefs.sortedBy { it.min }) {
+                    w.write("<${p}col min=\"${d.min}\" max=\"${d.max}\"")
+                    for ((k, v) in d.attrs) { w.write(" "); w.write(k); w.write("=\""); Ox.escAttr(v, w); w.write("\"") }
+                    w.write("/>")
+                }
+                w.write("</${p}cols>")
+            }
 
             w.write(Ox.Decl)
             var ev = x.next()
@@ -294,17 +397,25 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                         val local = Ox.local(x.name)
                         val empty = x.isEmptyElementTag
                         if (depth == 0) p = Ox.prefix(x.name)
+                        if (depth == 1 && !inData) {
+                            if (!colsWritten && local in afterCols) writeCols()
+                            if (!mergesWritten && dataDone && local in afterMerges) writeMerges()
+                        }
                         when {
-                            local == "sheetData" && !inData -> {
+                            depth == 1 && local == "cols" && sh.colsChanged -> { writeCols(); skipSubtree() }
+                            depth == 1 && local == "mergeCells" && sh.mergesChanged -> { writeMerges(); skipSubtree() }
+                            local == "sheetData" && !inData && !dataDone -> {
                                 if (empty) {
                                     w.write("<${x.name}>")
                                     flushRowsBefore(Int.MAX_VALUE)
                                     w.write("</${x.name}>")
+                                    dataDone = true
                                     x.next()
                                 } else {
                                     writeStart(false); inData = true; dataDepth = depth; depth++
                                 }
                             }
+                            inData && local == "row" && depth == dataDepth + 1 && sh.rewrite -> skipSubtree()
                             inData && local == "row" && depth == dataDepth + 1 -> {
                                 val r = (x.getAttributeValue(null, "r")?.toIntOrNull()?.minus(1)) ?: (lastRow + 1)
                                 lastRow = r; lastCol = -1; curRow = r
@@ -343,7 +454,11 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                         depth--
                         val local = Ox.local(x.name)
                         if (inData && local == "row" && depth == dataDepth + 1) { flushCellsBefore(Int.MAX_VALUE); rowCells = null }
-                        if (inData && local == "sheetData" && depth == dataDepth) { flushRowsBefore(Int.MAX_VALUE); inData = false }
+                        if (inData && local == "sheetData" && depth == dataDepth) { flushRowsBefore(Int.MAX_VALUE); inData = false; dataDone = true }
+                        if (depth == 0) {
+                            if (!colsWritten) colsWritten = true
+                            if (!mergesWritten && dataDone) writeMerges()
+                        }
                         w.write("</"); w.write(x.name); w.write(">")
                     }
                     XmlPullParser.TEXT -> Ox.escText(x.text ?: "", w)
@@ -356,19 +471,28 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
 
     fun saveParts(): Map<String, ((OutputStream) -> Unit)?> {
         val out = HashMap<String, ((OutputStream) -> Unit)?>()
-        for (sh in sheets) if (sh.touched) out[sh.part] = { o -> writeSheet(sh, o) }
+        out.putAll(pkg.edits())
+        val rendered = HashMap<String, ByteArray>()
+        for (sh in sheets) if (sh.touched) {
+            val bos = java.io.ByteArrayOutputStream()
+            writeSheet(sh, bos)
+            val b = bos.toByteArray()
+            rendered[sh.part] = b
+            out[sh.part] = OfficeFiles.bytesWriter(b)
+        }
+        OPkg.verify(pkg, rendered)
         // Excel recalculates everything on open, and the old calculation order is dropped.
         val calc = pkg.bytes("[Content_Types].xml")?.toString(Charsets.UTF_8)
         if (calc != null) {
             val fixed = calc.replace(Regex("<Override[^>]*PartName=\"/xl/calcChain\\.xml\"[^>]*/>"), "")
-            if (fixed != calc) out["[Content_Types].xml"] = FilesBytes(fixed)
+            if (fixed != calc) out[pkg.realName("[Content_Types].xml")] = FilesBytes(fixed)
         }
         val relsName = Ox.relsPartOf(part)
         pkg.bytes(relsName)?.toString(Charsets.UTF_8)?.let { rels ->
             val fixed = rels.replace(Regex("<Relationship[^>]*Target=\"[^\"]*calcChain\\.xml\"[^>]*/>"), "")
-            if (fixed != rels) out[relsName] = FilesBytes(fixed)
+            if (fixed != rels) out[pkg.realName(relsName)] = FilesBytes(fixed)
         }
-        if (pkg.has("xl/calcChain.xml")) out["xl/calcChain.xml"] = null
+        if (pkg.has("xl/calcChain.xml")) out[pkg.realName("xl/calcChain.xml")] = null
         pkg.bytes(part)?.toString(Charsets.UTF_8)?.let { wb ->
             val m = Regex("<((?:\\w+:)?)calcPr\\b([^>]*?)(/?)>").find(wb)
             val fixed = if (m != null) {
@@ -382,7 +506,7 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                 val idx = after.map { wb.indexOf("<$pf$it") }.filter { it >= 0 }.minOrNull() ?: wb.lastIndexOf("</${pf}workbook>")
                 if (idx >= 0) wb.substring(0, idx) + "<${pf}calcPr fullCalcOnLoad=\"1\"/>" + wb.substring(idx) else wb
             }
-            if (fixed != wb) out[part] = FilesBytes(fixed)
+            if (fixed != wb) out[pkg.realName(part)] = FilesBytes(fixed)
         }
         return out
     }
@@ -393,6 +517,9 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
     fun markSaved() {
         for (sh in sheets) { sh.touched = false; for (c in sh.cells.values) c.dirty = false }
     }
+
+    /** Recalculation results go stale after cells move; the next [recalc] starts over. */
+    internal fun forget() { parsed.clear() }
 
     companion object {
         /** Cells kept in memory across all sheets; past this, the rest is still kept on save but not shown. */
@@ -434,13 +561,14 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
             } ?: error("No workbook")
             val theme = Ox.themeColors(pkg, rels.values.firstOrNull { it.type.endsWith("/theme") }?.target)
             val strings = rels.values.firstOrNull { it.type.endsWith("/sharedStrings") }?.target?.let { readStrings(pkg, it) } ?: emptyList()
-            val styles = rels.values.firstOrNull { it.type.endsWith("/styles") }?.target?.let { runCatching { readStyles(pkg, it, theme) }.getOrNull() } ?: listOf(XStyle())
+            val stylesPart = rels.values.firstOrNull { it.type.endsWith("/styles") }?.target
+            val styles = stylesPart?.let { runCatching { readStyles(pkg, it, theme) }.getOrNull() } ?: listOf(XStyle())
             var budget = MaxCells
             val sheets = sheetsInfo.map { (name, target, hidden) ->
                 XSheet(name, target, hidden).also { sh -> budget -= readSheet(pkg, sh, strings, budget) }
             }
             if (sheets.isEmpty()) error("No sheets")
-            return XBook(pkg, part, sheets, styles, date1904)
+            return XBook(pkg, part, sheets, styles, date1904).also { it.theme = theme; it.stylesPart = stylesPart?.takeIf { p -> pkg.has(p) } }
         }
 
         private fun readStrings(pkg: Pkg, part: String): List<String> {
@@ -478,11 +606,21 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
             return Ox.tint(base, tint)
         }
 
+        private val sideNames = mapOf("left" to 0, "start" to 0, "top" to 1, "right" to 2, "end" to 2, "bottom" to 3)
+
+        private fun sideWidth(style: String): Float = when (style) {
+            "medium", "mediumDashed", "mediumDashDot", "mediumDashDotDot", "slantDashDot" -> 2f
+            "thick", "double" -> 3f
+            "hair" -> 0.6f
+            else -> 1f
+        }
+
         private fun readStyles(pkg: Pkg, part: String, theme: Map<String, Int>): List<XStyle> {
             val fmts = HashMap<Int, String>()
-            class Font(var b: Boolean = false, var i: Boolean = false, var u: Boolean = false, var s: Boolean = false, var color: Int? = null, var sz: Float = 11f)
+            class Font(var b: Boolean = false, var i: Boolean = false, var u: Boolean = false, var s: Boolean = false, var color: Int? = null, var sz: Float = 11f, var name: String? = null)
             val fonts = ArrayList<Font>()
             val fills = ArrayList<Int?>()
+            val borders = ArrayList<Array<XSide?>?>()
             val out = ArrayList<XStyle>()
             pkg.stream(part)?.use { st ->
                 val x = Ox.pull(st)
@@ -493,7 +631,11 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                 var solid = false
                 var xf: IntArray? = null
                 var align: String? = null
+                var valign: String? = null
                 var wrap = false
+                var border: Array<XSide?>? = null
+                var side = -1
+                var sideStyle: String? = null
                 fun on() = Ox.attr(x, "val").let { it == null || (it != "0" && it != "false" && it != "none") }
                 while (x.next() != XmlPullParser.END_DOCUMENT) {
                     when (x.eventType) {
@@ -504,12 +646,27 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                     val id = Ox.attr(x, "numFmtId")?.toIntOrNull()
                                     if (id != null) fmts[id] = Ox.attr(x, "formatCode") ?: "General"
                                 }
-                                n == "fonts" || n == "fills" || n == "cellXfs" || n == "cellStyleXfs" || n == "dxfs" -> section = n
+                                n == "fonts" || n == "fills" || n == "borders" || n == "cellXfs" || n == "cellStyleXfs" || n == "dxfs" -> section = n
                                 section == "fonts" && n == "font" -> font = Font()
                                 section == "fonts" && font != null -> when (n) {
                                     "b" -> font.b = on(); "i" -> font.i = on(); "u" -> font.u = on(); "strike" -> font.s = on()
                                     "sz" -> font.sz = Ox.attr(x, "val")?.toFloatOrNull() ?: 11f
                                     "color" -> font.color = colorOf(x, theme)
+                                    "name" -> font.name = Ox.attr(x, "val")
+                                }
+                                section == "borders" && n == "border" -> border = null
+                                section == "borders" && n in sideNames -> {
+                                    side = sideNames.getValue(n)
+                                    sideStyle = Ox.attr(x, "style")?.takeIf { it != "none" }
+                                    if (sideStyle != null) {
+                                        val arr = border ?: arrayOfNulls<XSide>(4).also { border = it }
+                                        arr[side] = XSide(sideWidth(sideStyle!!), 0xFF000000.toInt(), sideStyle!!.contains("ash") || sideStyle!!.contains("ot"))
+                                    }
+                                }
+                                section == "borders" && n == "color" && side >= 0 && sideStyle != null -> {
+                                    val col = colorOf(x, theme)
+                                    val old = border?.get(side)
+                                    if (col != null && old != null) border!![side] = XSide(old.w, col, old.dashed)
                                 }
                                 section == "fills" && n == "fill" -> { inFill = true; fill = null; solid = false }
                                 section == "fills" && n == "patternFill" -> solid = Ox.attr(x, "patternType").let { it != null && it != "none" }
@@ -517,10 +674,13 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                 section == "fills" && n == "stop" && fill == null -> {}
                                 section == "fills" && n == "color" && inFill && fill == null -> fill = colorOf(x, theme)
                                 section == "cellXfs" && n == "xf" -> {
-                                    xf = intArrayOf(Ox.attr(x, "numFmtId")?.toIntOrNull() ?: 0, Ox.attr(x, "fontId")?.toIntOrNull() ?: 0, Ox.attr(x, "fillId")?.toIntOrNull() ?: 0)
-                                    align = null; wrap = false
+                                    xf = intArrayOf(Ox.attr(x, "numFmtId")?.toIntOrNull() ?: 0, Ox.attr(x, "fontId")?.toIntOrNull() ?: 0, Ox.attr(x, "fillId")?.toIntOrNull() ?: 0, Ox.attr(x, "borderId")?.toIntOrNull() ?: 0)
+                                    align = null; valign = null; wrap = false
                                 }
-                                section == "cellXfs" && n == "alignment" -> { align = Ox.attr(x, "horizontal"); wrap = Ox.attr(x, "wrapText").let { it == "1" || it == "true" } }
+                                section == "cellXfs" && n == "alignment" -> {
+                                    align = Ox.attr(x, "horizontal"); valign = Ox.attr(x, "vertical")
+                                    wrap = Ox.attr(x, "wrapText").let { it == "1" || it == "true" }
+                                }
                             }
                         }
                         XmlPullParser.END_TAG -> {
@@ -529,10 +689,12 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                 n == section -> section = ""
                                 section == "fonts" && n == "font" -> { font?.let { fonts.add(it) }; font = null }
                                 section == "fills" && n == "fill" -> { fills.add(fill); inFill = false }
+                                section == "borders" && n == "border" -> { borders.add(border); border = null }
+                                section == "borders" && n in sideNames -> { side = -1; sideStyle = null }
                                 section == "cellXfs" && n == "xf" -> {
                                     val a = xf!!
                                     val f = fonts.getOrNull(a[1]) ?: Font()
-                                    out.add(XStyle(XFormat.code(a[0], fmts), f.b, f.i, f.u, f.s, f.color, fills.getOrNull(a[2]), align, f.sz, wrap))
+                                    out.add(XStyle(XFormat.code(a[0], fmts), f.b, f.i, f.u, f.s, f.color, fills.getOrNull(a[2]), align, f.sz, wrap, valign, f.name, borders.getOrNull(a[3])))
                                     xf = null
                                 }
                             }
@@ -541,6 +703,15 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                 }
             }
             return out.ifEmpty { listOf(XStyle()) }
+        }
+
+        private fun attrsOf(x: XmlPullParser, skip: Set<String>): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>()
+            for (i in 0 until x.attributeCount) {
+                val n = x.getAttributeName(i)
+                if (n !in skip) out.add(n to x.getAttributeValue(i))
+            }
+            return out
         }
 
         /** Reads one sheet; returns how many cells it kept. */
@@ -575,6 +746,7 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                             "col" -> {
                                 val mn = Ox.attr(x, "min")?.toIntOrNull() ?: continue
                                 val mx = minOf(Ox.attr(x, "max")?.toIntOrNull() ?: mn, 16384)
+                                sh.colDefs.add(XColDef(mn, mx, attrsOf(x, setOf("min", "max"))))
                                 val hid = Ox.attr(x, "hidden").let { it == "1" || it == "true" }
                                 val w = Ox.attr(x, "width")?.toFloatOrNull()
                                 if (hid || w != null) for (k in mn..mx) { if (k - 1 > 2000 && w == null) break; sh.colW[k - 1] = if (hid) 0f else w!! * 7f + 5f }
@@ -585,6 +757,7 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                 val hid = Ox.attr(x, "hidden").let { it == "1" || it == "true" }
                                 val ht = Ox.attr(x, "ht")?.toFloatOrNull()
                                 if (hid) sh.rowH[row] = 0f else if (ht != null) sh.rowH[row] = ht * 4f / 3f
+                                attrsOf(x, setOf("r", "spans")).takeIf { it.isNotEmpty() }?.let { sh.rowAttrs[row] = it }
                             }
                             "c" -> {
                                 val ref = Ox.attr(x, "r")
@@ -595,6 +768,7 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                 cell = XCell(XVal.Empty, null, Ox.attr(x, "s")?.toIntOrNull() ?: 0)
                                 vText = null; fText = null; isText = null; fT = null; fSi = null; fRef = null
                             }
+                            "mergeCell" -> Ox.attr(x, "ref")?.let { XRange.parse(it) }?.takeIf { !it.single }?.let { sh.merges.add(it) }
                             "v" -> { target = "v"; text = StringBuilder() }
                             "f" -> { target = "f"; text = StringBuilder(); fT = Ox.attr(x, "t"); fSi = Ox.attr(x, "si"); fRef = Ox.attr(x, "ref") }
                             "is" -> { inIs = true; isText = StringBuilder() }
@@ -633,7 +807,10 @@ class XBook(val pkg: Pkg, val part: String, val sheets: List<XSheet>, val styles
                                             else orphans.add(Triple(ce, cr, cc))
                                         }
                                     }
-                                    "array", "dataTable" -> { ce.f = ft?.takeIf { it.isNotBlank() }; ce.fixed = true }
+                                    "array", "dataTable" -> {
+                                        ce.f = ft?.takeIf { it.isNotBlank() }; ce.fixed = true
+                                        if (fT == "array") ce.arrayRef = fRef
+                                    }
                                     else -> ce.f = ft?.takeIf { it.isNotBlank() }
                                 }
                                 if (count < budget) {
