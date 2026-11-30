@@ -496,8 +496,11 @@ private fun isDark(c: Int): Boolean {
 private class SlideTextLook(val te: PTextEdit, val rev: Int) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val t = text.text
-        val b = AnnotatedString.Builder(t.replace(PTextEdit.LineBreak, '\n'))
         val at = te.attrs
+        // Capitals set by the slide's style show as capitals here too (same length, so positions still match).
+        val shown = if (at.size == t.length && at.any { it.eff.caps })
+            String(CharArray(t.length) { k -> if (at[k].eff.caps) t[k].uppercaseChar() else t[k] }) else t
+        val b = AnnotatedString.Builder(shown.replace(PTextEdit.LineBreak, '\n'))
         if (at.size == t.length) {
             var i = 0
             while (i < t.length) {

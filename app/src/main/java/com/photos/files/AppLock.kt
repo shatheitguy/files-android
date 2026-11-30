@@ -119,9 +119,18 @@ object AppLock {
         runCatching {
             b.build().authenticate(CancellationSignal(), act.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = finish(true)
-                override fun onAuthenticationError(code: Int, msg: CharSequence) = finish(false)
+                override fun onAuthenticationError(code: Int, msg: CharSequence) {
+                    // Say why, unless the person just cancelled.
+                    if (code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED && code != BiometricPrompt.BIOMETRIC_ERROR_CANCELED) {
+                        android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    finish(false)
+                }
             })
-        }.onFailure { finish(false) }
+        }.onFailure {
+            android.widget.Toast.makeText(act, "Couldn't show the unlock prompt.", android.widget.Toast.LENGTH_SHORT).show()
+            finish(false)
+        }
     }
 }
 

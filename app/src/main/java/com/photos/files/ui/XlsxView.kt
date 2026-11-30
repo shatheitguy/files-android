@@ -44,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -400,7 +401,7 @@ fun XlsxView(book: XBook, host: OfficeHost) {
         }
 
         // The grid.
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             Box(
                 Modifier.fillMaxSize()
                     .onSizeChanged { viewW = it.width.toFloat(); viewH = it.height.toFloat(); clampScroll() }
@@ -531,7 +532,9 @@ fun XlsxView(book: XBook, host: OfficeHost) {
                     val sel = selection()
                     drawIntoCanvas { cv ->
                         val nc = cv.nativeCanvas
-                        nc.drawColor(cellBg.toArgb())
+                        // Only the grid's own area: drawColor would paint over the top bar too.
+                        paints.fill.color = cellBg.toArgb()
+                        nc.drawRect(0f, 0f, w, h, paints.fill)
                         nc.save()
                         nc.clipRect(hdrW, hdrH, w, h)
                         // Fills.

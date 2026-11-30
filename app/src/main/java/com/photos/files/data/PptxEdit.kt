@@ -224,7 +224,8 @@ class PTextEdit(val body: Element, src: PText) {
                 var j = i + 1
                 if (t[i] != LineBreak) while (j < end && attrs[j] === ch && t[j] != LineBreak) j++
                 val e = ch.eff
-                runs.add(PRun(t.substring(i, j), e.sizePt, e.bold, e.italic, e.underline, e.strike, e.color, e.font, e.highlight, ch.rPr, if (t[i] == LineBreak) 1 else 0))
+                val piece2 = t.substring(i, j)
+                runs.add(PRun(if (e.caps) piece2.uppercase() else piece2, e.sizePt, e.bold, e.italic, e.underline, e.strike, e.color, e.font, e.highlight, ch.rPr, if (t[i] == LineBreak) 1 else 0, caps = e.caps))
                 i = j
             }
             val src = p.src

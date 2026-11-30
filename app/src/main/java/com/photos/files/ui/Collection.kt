@@ -322,15 +322,19 @@ fun ScreenTopBar(
             .background(Brush.verticalGradient(listOf(fade, fade.copy(alpha = 0.85f), fade.copy(alpha = 0f))))
             .statusBarsPadding().padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 14.dp).height(46.dp),
     ) {
-        if (leading != null) Box(Modifier.align(Alignment.CenterStart)) { leading() }
-        else if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) { GlassCircle(IosIcons.ChevronLeft, onClick = onBack) }
-        if (showTitle) {
-            Text(
-                title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 110.dp),
-            )
+        // Back button, title and buttons share one row, so a long title is shortened with "…" instead of
+        // running under the buttons.
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            if (leading != null) leading()
+            else if (onBack != null) GlassCircle(IosIcons.ChevronLeft, onClick = onBack)
+            Box(Modifier.weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                if (showTitle) Text(
+                    title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.label, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
         }
-        Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
     }
 }
 

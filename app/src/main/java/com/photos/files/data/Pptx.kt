@@ -25,14 +25,17 @@ data class PEff(
     val color: Int = 0xFF000000.toInt(),
     val font: String? = null,
     val highlight: Int? = null,
+    /** Shown in capitals (a:rPr cap="all", often set by the slide's title style); the file keeps the text as typed. */
+    val caps: Boolean = false,
 )
 
 /** A run of text. [kind]: 0 text run, 1 line break, 2 field (slide number, date...). */
 class PRun(
     val text: String, val sizePt: Float, val bold: Boolean, val italic: Boolean, val underline: Boolean, val strike: Boolean, val color: Int,
     val font: String? = null, val highlight: Int? = null, val rPr: Element? = null, val kind: Int = 0, val el: Element? = null,
+    val caps: Boolean = false,
 ) {
-    val eff get() = PEff(sizePt, bold, italic, underline, strike, color, font, highlight)
+    val eff get() = PEff(sizePt, bold, italic, underline, strike, color, font, highlight, caps)
 }
 
 class PPara(
@@ -411,7 +414,7 @@ internal class PptxReader(val pkg: Pkg) {
                 val caps = (rPr?.a("cap") ?: defR("cap")) == "all"
                 val font = fontOf(rPr?.kid("latin")?.a("typeface")) ?: defFont
                 val hl = rPr?.kid("highlight")?.let { color(it) }
-                return PRun(if (caps && kind != 1) text.uppercase() else text, sz * scale, flag("b"), flag("i"), u, strike, col, font, hl, rPr, kind, el)
+                return PRun(if (caps && kind != 1) text.uppercase() else text, sz * scale, flag("b"), flag("i"), u, strike, col, font, hl, rPr, kind, el, caps)
             }
             val runs = ArrayList<PRun>()
             for (k in p.kids()) when (k.ln) {
@@ -445,7 +448,7 @@ internal class PptxReader(val pkg: Pkg) {
             bullet = bullet?.let { b -> if (b.length == 1 && b[0].code in 0xF000..0xF0FF) "•" else b }
             val marL = pa("marL")?.toFloatOrNull() ?: 0f
             fun dflag(a: String) = defR(a).let { it == "1" || it == "true" }
-            val def = PEff(endSz * scale, dflag("b"), dflag("i"), defR("u").let { it != null && it != "none" }, defR("strike").let { it != null && it != "noStrike" }, defColor, defFont)
+            val def = PEff(endSz * scale, dflag("b"), dflag("i"), defR("u").let { it != null && it != "none" }, defR("strike").let { it != null && it != "noStrike" }, defColor, defFont, caps = defR("cap") == "all")
             val lnSpc = chain.firstNotNullOfOrNull { it.kid("lnSpc")?.kid("spcPct")?.a("val")?.toFloatOrNull() }?.div(100000f) ?: 0f
             PPara(runs, align, bullet, lvl, marL, endSz * scale, defColor, pPr, p.kid("endParaRPr"), def, lnSpc)
         }
