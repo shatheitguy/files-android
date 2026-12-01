@@ -249,6 +249,15 @@ object IosIcons {
             moveTo(10f, 20f); lineTo(10f, 14.5f); lineTo(14f, 14.5f); lineTo(14f, 20f)
         }
     }
+    /** Two four-pointed sparkles: the Yeet (clean up) tab. */
+    val Sparkle by lazy {
+        stroked("sparkle") {
+            moveTo(10f, 5.5f); quadTo(10.7f, 12.3f, 17.5f, 13f); quadTo(10.7f, 13.7f, 10f, 20.5f)
+            quadTo(9.3f, 13.7f, 2.5f, 13f); quadTo(9.3f, 12.3f, 10f, 5.5f); close()
+            moveTo(18f, 2.8f); quadTo(18.3f, 5.2f, 20.7f, 5.5f); quadTo(18.3f, 5.8f, 18f, 8.2f)
+            quadTo(17.7f, 5.8f, 15.3f, 5.5f); quadTo(17.7f, 5.2f, 18f, 2.8f); close()
+        }
+    }
     val Photo by lazy {
         stroked("photo") {
             rrect(3f, 5f, 21f, 19f, 2.5f)

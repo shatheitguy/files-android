@@ -33,7 +33,7 @@ enum class FileCategory(val label: String, val argb: Long) {
     Audio("Audio", 0xFFAF52DE),
     Documents("Documents", 0xFF34C759),
     Apps("Apps", 0xFF30B0C7),
-    Archives("Archives", 0xFF8E8E93),
+    Archives("Archives", 0xFFA2845E),
 }
 
 enum class SortBy(val label: String) { Name("Name"), Kind("Kind"), Date("Date"), Size("Size") }

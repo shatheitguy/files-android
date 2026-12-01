@@ -103,20 +103,28 @@ fun FileCollection(
     }
     // Swipe to select (like iOS): while selecting, swipe sideways across files, or press and hold then drag,
     // to select a range. Dragging near the top or bottom edge scrolls and keeps selecting.
-    val dragSelect = Modifier.pointerInput(items, app.selecting) {
+    val dragSelect = Modifier.pointerInput(items, app.selecting, listView) {
         if (!app.selecting) return@pointerInput
         val slop = viewConfiguration.touchSlop
+        // In the list, the selection circles sit at the left: sliding up or down there selects too.
+        val circleZone = 64.dp.toPx()
         val edge = 70.dp.toPx()
         val maxSpeed = 26.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var pos = down.position
+            val inCircles = listView && down.position.x < circleZone
             val decided = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 while (true) {
-                    val ev = awaitPointerEvent()
+                    // Looked at before the list scrolls, so a slide over the circles can be taken for selecting.
+                    val ev = awaitPointerEvent(PointerEventPass.Initial)
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
                     if (!ch.pressed || ch.isConsumed || ev.changes.count { it.pressed } > 1) return@withTimeoutOrNull false
                     val d = ch.position - down.position
+                    if (inCircles && abs(d.y) > slop) {
+                        ch.consume(); pos = ch.position
+                        return@withTimeoutOrNull true
+                    }
                     if (abs(d.x) > slop && abs(d.x) > abs(d.y)) {
                         ch.consume(); pos = ch.position
                         return@withTimeoutOrNull true
@@ -210,7 +218,7 @@ private fun IconCell(item: FileItem, selected: Boolean, subtitle: ((FileItem) ->
     val store = LocalFileStore.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .background(if (selected) c.accent.copy(alpha = 0.12f) else Color.Transparent)
+            .background(if (selected) systemAccent().copy(alpha = 0.16f) else Color.Transparent)
             .combinedTap(onClick, onLong).padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -247,7 +255,7 @@ private fun ListCell(item: FileItem, selected: Boolean, subtitle: ((FileItem) ->
     val c = LocalIos.current
     val app = LocalApp.current
     val store = LocalFileStore.current
-    Column(Modifier.fillMaxWidth().background(if (selected) c.accent.copy(alpha = 0.12f) else Color.Transparent)) {
+    Column(Modifier.fillMaxWidth().background(if (selected) systemAccent().copy(alpha = 0.16f) else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().combinedTap(onClick, onLong).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

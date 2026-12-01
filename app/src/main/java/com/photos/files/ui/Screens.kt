@@ -63,9 +63,6 @@ fun BrowseScreen() {
                     }
                 }
             }
-            item {
-                SearchFieldStub { app.selectTab(FilesTab.Search) }
-            }
             item { SectionTitle("Locations", collapsible = true) }
             item {
                 Collapsible("Locations") {

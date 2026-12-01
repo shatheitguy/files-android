@@ -26,6 +26,8 @@ sealed interface Route {
     data class QuickLook(val path: String) : Route
     data class Smb(val serverId: String, val path: String) : Route
     data class Settings(val about: Boolean = false) : Route
+    /** The review list behind one of the Yeet tab's clean-up cards, for one storage. */
+    data class CleanReview(val path: String, val kind: com.photos.files.data.CleanKind) : Route
 }
 
 enum class PickMode(val verb: String) { Move("Move"), Copy("Copy") }

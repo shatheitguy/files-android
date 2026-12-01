@@ -158,7 +158,8 @@ fun CapsuleIcon(icon: ImageVector, enabled: Boolean = true, tint: Color? = null,
     }
 }
 
-enum class FilesTab(val label: String) { Recents("Home"), Browse("Browse"), Search("Search") }
+/** New tabs go at the end: the open tab is remembered by name. */
+enum class FilesTab(val label: String) { Recents("Home"), Browse("Browse"), Search("Search"), Yeet("Yeet") }
 
 @Composable
 fun FloatingTabBar(current: FilesTab, onSelect: (FilesTab) -> Unit, modifier: Modifier = Modifier) {
@@ -170,31 +171,33 @@ fun FloatingTabBar(current: FilesTab, onSelect: (FilesTab) -> Unit, modifier: Mo
         modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // Recents and Browse sit in the centre; Search floats on the right.
-        Row(
-            Modifier.shadow(14.dp, CircleShape, clip = false).clip(CircleShape).background(container)
-                .border(0.5.dp, border, CircleShape).blockTouches().padding(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val tabs = listOf(FilesTab.Recents, FilesTab.Browse)
-            SlidingTabs(
-                count = tabs.size,
-                selected = tabs.indexOf(current),
-                itemWidth = 88.dp,
-                itemHeight = 56.dp,
-                highlight = selectedBg,
-                onSelect = { onSelect(tabs[it]) },
-            ) { i, active ->
-                val t = tabs[i]
-                val col = if (active) Color.White else c.label
-                Column(
-                    Modifier.fillMaxSize().clip(CircleShape).tap { onSelect(t) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(if (t == FilesTab.Recents) IosIcons.Home else IosIcons.Folder, null, tint = col, modifier = Modifier.size(26.dp))
-                    Spacer(Modifier.height(2.dp))
-                    Text(t.label, fontSize = 12.sp, lineHeight = 14.sp, color = col, fontWeight = FontWeight.Medium, maxLines = 1)
+        // Home, Browse and Yeet sit in the space left of Search, which floats on the right.
+        Box(Modifier.fillMaxWidth().padding(end = 68.dp), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.shadow(14.dp, CircleShape, clip = false).clip(CircleShape).background(container)
+                    .border(0.5.dp, border, CircleShape).blockTouches().padding(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val tabs = listOf(FilesTab.Recents, FilesTab.Browse, FilesTab.Yeet)
+                SlidingTabs(
+                    count = tabs.size,
+                    selected = tabs.indexOf(current),
+                    itemWidth = 80.dp,
+                    itemHeight = 56.dp,
+                    highlight = selectedBg,
+                    onSelect = { onSelect(tabs[it]) },
+                ) { i, active ->
+                    val t = tabs[i]
+                    val col = if (active) Color.White else c.label
+                    Column(
+                        Modifier.fillMaxSize().clip(CircleShape).tap { onSelect(t) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(when (t) { FilesTab.Recents -> IosIcons.Home; FilesTab.Yeet -> IosIcons.Sparkle; else -> IosIcons.Folder }, null, tint = col, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.height(2.dp))
+                        Text(t.label, fontSize = 12.sp, lineHeight = 14.sp, color = col, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
                 }
             }
         }
@@ -375,7 +378,7 @@ fun TagDots(tags: Set<TagColor>, size: Dp = 9.dp) {
 fun SelectCircle(selected: Boolean, modifier: Modifier = Modifier) {
     val c = LocalIos.current
     if (selected) {
-        Box(modifier.size(24.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
+        Box(modifier.size(24.dp).clip(CircleShape).background(systemAccent()), contentAlignment = Alignment.Center) {
             Icon(IosIcons.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
         }
     } else {

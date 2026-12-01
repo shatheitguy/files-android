@@ -15,6 +15,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -127,11 +129,10 @@ fun HomeScreen() {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item { LargeHeader("Home") }
-            item { SearchFieldStub { app.selectTab(FilesTab.Search) } }
             item {
                 SectionTitle("Recent") {
                     Text(
-                        "See All", fontSize = 17.sp, color = c.accent,
+                        "See All", fontSize = 17.sp, color = systemAccent(),
                         modifier = Modifier.tap { app.push(Route.Recents) }.padding(start = 8.dp),
                     )
                 }
@@ -225,7 +226,25 @@ fun CategoryScreen(cat: FileCategory) {
     val app = LocalApp.current
     val c = LocalIos.current
     val cats = rememberCategories()
-    val list = cats?.get(cat) ?: emptyList()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("home_cache", android.content.Context.MODE_PRIVATE) }
+    var sortBy by remember { mutableStateOf(com.photos.files.data.SortBy.entries.getOrElse(prefs.getInt("catSort", 2)) { com.photos.files.data.SortBy.Date }) }
+    var ascending by remember { mutableStateOf(prefs.getBoolean("catAsc", false)) }
+    val raw = cats?.get(cat) ?: emptyList()
+    // Newest first unless you pick another order; tapping the chosen order again flips it.
+    val list = remember(raw, sortBy, ascending) {
+        val cmp: Comparator<FileItem> = when (sortBy) {
+            com.photos.files.data.SortBy.Name -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            com.photos.files.data.SortBy.Kind -> compareBy<FileItem> { it.ext }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            com.photos.files.data.SortBy.Date -> compareBy { it.modified }
+            com.photos.files.data.SortBy.Size -> compareBy { it.size }
+        }
+        raw.sortedWith(if (ascending) cmp else cmp.reversed())
+    }
+    fun pick(s: com.photos.files.data.SortBy) {
+        if (s == sortBy) ascending = !ascending else { sortBy = s; ascending = s == com.photos.files.data.SortBy.Name || s == com.photos.files.data.SortBy.Kind }
+        prefs.edit().putInt("catSort", sortBy.ordinal).putBoolean("catAsc", ascending).apply()
+    }
     val grid = rememberLazyGridState()
     val scrolled by remember { derivedStateOf { grid.firstVisibleItemIndex > 0 } }
     val footer = remember(list) { "${Fmt.items(list.size)}, ${Fmt.size(list.sumOf { it.size })}" }
@@ -238,9 +257,32 @@ fun CategoryScreen(cat: FileCategory) {
             if (app.selecting) GlassPill("Done") { app.clearSelection() }
             else {
                 GlassPill("Select", enabled = list.isNotEmpty()) { app.startSelecting() }
-                ViewMenuButton(showSort = false, folder = null)
+                CategoryMenu(sortBy, ascending, ::pick)
             }
         }
         if (app.selecting) SelectionBar(list, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+/** View and sort options for a category list. */
+@Composable
+private fun CategoryMenu(sortBy: com.photos.files.data.SortBy, ascending: Boolean, onSort: (com.photos.files.data.SortBy) -> Unit) {
+    val store = LocalFileStore.current
+    val prefs = AppPrefs.get(androidx.compose.ui.platform.LocalContext.current)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        GlassCircle(IosIcons.More) { open = true }
+        val actions = buildList {
+            add(MenuAction("Icons", IosIcons.Grid, checked = !store.listView) { if (store.listView) store.toggleListView() })
+            add(MenuAction("List", IosIcons.ListIcon, checked = store.listView) { if (!store.listView) store.toggleListView() })
+            val aspect = prefs.flag(FilesPrefKeys.AspectThumbs, true)
+            add(MenuAction("Aspect Ratio Thumbnails", IosIcons.Panorama, checked = aspect) { prefs.setFlag(FilesPrefKeys.AspectThumbs, !aspect) })
+            listOf(com.photos.files.data.SortBy.Date, com.photos.files.data.SortBy.Name, com.photos.files.data.SortBy.Size, com.photos.files.data.SortBy.Kind)
+                .forEachIndexed { i, s ->
+                    val mark = if (sortBy == s) (if (ascending) "  ↑" else "  ↓") else ""
+                    add(MenuAction(s.label + mark, IosIcons.Sort, divider = i == 0, checked = sortBy == s) { onSort(s) })
+                }
+        }
+        IosMenu(open, { open = false }, actions)
     }
 }

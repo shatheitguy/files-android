@@ -132,13 +132,14 @@ fun FilesRoot(store: FileStore) {
                     FilesTab.Browse -> BrowseScreen()
                     FilesTab.Recents -> HomeScreen()
                     FilesTab.Search -> SearchScreen()
+                    FilesTab.Yeet -> YeetScreen()
                 }
                 app.stack.forEach { e ->
                     key(e.id) {
                         if (e.route !is Route.Picker) RouteHost(e)
                     }
                 }
-                if (!app.selecting && app.top !is Route.Settings) {
+                if (!app.selecting && app.top !is Route.Settings && app.top !is Route.CleanReview) {
                     FloatingTabBar(app.tab, { app.selectTab(it) }, Modifier.align(Alignment.BottomCenter))
                 }
             }
@@ -177,6 +178,7 @@ fun RouteHost(e: RouteEntry) {
             is Route.QuickLook -> QuickLookScreen(r.path)
             is Route.Smb -> SmbScreen(r.serverId, r.path)
             is Route.Settings -> FilesSettingsScreen(r.about)
+            is Route.CleanReview -> CleanReviewScreen(r.path, r.kind)
             is Route.Picker -> Unit
         }
     }
