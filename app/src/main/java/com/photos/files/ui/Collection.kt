@@ -321,10 +321,12 @@ fun ScreenTopBar(
     showTitle: Boolean,
     onBack: (() -> Unit)?,
     leading: (@Composable () -> Unit)? = null,
+    /** The colour of the screen behind, so the bar's fade blends into it. */
+    background: Color? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val c = LocalIos.current
-    val fade = c.bg
+    val fade = background ?: c.bg
     Box(
         Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(fade, fade.copy(alpha = 0.85f), fade.copy(alpha = 0f))))
@@ -356,3 +358,7 @@ fun LargeHeader(title: String, sub: String? = null) {
 }
 
 val FileItem.isMedia get() = kind == FileKind.Image || kind == FileKind.Video
+
+/** Background behind PDF and Office pages. */
+@Composable
+fun viewerBackground(): Color = if (LocalIos.current.dark) Color(0xFF1C1C1E) else Color(0xFFE5E5EA)

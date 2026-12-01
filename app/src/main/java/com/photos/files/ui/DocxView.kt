@@ -469,7 +469,7 @@ fun DocxView(doc0: DocxDoc, pkg: Pkg, host: OfficeHost) {
         }
 
         if (ed.editing) {
-            ScreenTopBar(host.title, true, onBack = null, leading = {
+            ScreenTopBar(host.title, true, background = viewerBackground(), onBack = null, leading = {
                 GlassPill("Cancel") { if (ed.dirty) ask = true else finish(false) }
             }) {
                 GlassPill("Done", color = c.accent, enabled = !host.saving) { finish(true) }
@@ -485,7 +485,7 @@ fun DocxView(doc0: DocxDoc, pkg: Pkg, host: OfficeHost) {
                 })
             }
         } else {
-            ScreenTopBar(host.title, true, onBack = host.onClose) {
+            ScreenTopBar(host.title, true, background = viewerBackground(), onBack = host.onClose) {
                 GlassCircle(IosIcons.Pencil) { ed.editing = true }
                 GlassCircle(IosIcons.Share) { host.share() }
                 GlassCircle(IosIcons.More) { host.openElsewhere() }

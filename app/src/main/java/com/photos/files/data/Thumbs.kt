@@ -33,7 +33,8 @@ object Thumbs {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val io = Dispatchers.IO.limitedParallelism(4)
 
-    fun canThumb(item: FileItem) = item.kind in setOf(FileKind.Image, FileKind.Video, FileKind.Pdf, FileKind.App, FileKind.Audio)
+    fun canThumb(item: FileItem) = item.kind in setOf(FileKind.Image, FileKind.Video, FileKind.Pdf, FileKind.App, FileKind.Audio) ||
+        (!item.isDir && DocThumbs.canThumb(item.ext))
 
     fun key(item: FileItem, px: Int) = "${item.path}|${item.modified}|$px"
     fun cached(item: FileItem, px: Int): ImageBitmap? = cache.get(key(item, px))
@@ -108,7 +109,7 @@ object Thumbs {
                 ai.publicSourceDir = item.path
                 ai.loadIcon(pm).toBitmap(px, px)
             }
-            else -> null
+            else -> if (DocThumbs.canThumb(item.ext)) DocThumbs.make(f, item.ext, px) else null
         }
     }
 }

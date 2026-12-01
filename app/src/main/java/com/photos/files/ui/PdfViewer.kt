@@ -72,6 +72,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -243,6 +246,10 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
     }
 
     var bars by remember { mutableStateOf(true) }
+    // Pages: one page at a time with swipe and thumbnails (good for slide decks). Scroll: all pages in a column.
+    val viewPrefs = remember { ctx.getSharedPreferences("office", android.content.Context.MODE_PRIVATE) }
+    var pagesMode by remember { mutableStateOf(viewPrefs.getBoolean("pdfPages", false)) }
+    val pager = androidx.compose.foundation.pager.rememberPagerState { doc?.count ?: 0 }
     var sheet by remember { mutableStateOf(PdfSheet.None) }
     var dialog by remember { mutableStateOf<PdfDialog?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -474,8 +481,10 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
             } else CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.secondary)
         } else {
             val statusTop = WindowInsets.statusBars.getTop(density)
-            val topPad = with(density) { statusTop.toDp() } + 72.dp
-            BoxWithConstraints(
+            val topPad = with(density) { statusTop.toDp() } + if (d.count > 1 && !ui.editing) 112.dp else 72.dp
+            if (pagesMode && !ui.editing && d.count > 1) {
+                PdfPager(d, pager, topPad, ui, session) { bars = !bars }
+            } else BoxWithConstraints(
                 Modifier.fillMaxSize().clipToBounds()
                     .pointerInput(d) {
                         val decay = splineBasedDecay<Float>(this)
@@ -595,7 +604,7 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
 
         AnimatedVisibility(bars || ui.editing, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
             if (ui.editing) {
-                ScreenTopBar(title, false, onBack = null, leading = {
+                ScreenTopBar(title, false, background = viewerBackground(), onBack = null, leading = {
                     GlassCircle(PdfIcons.Close, enabled = !busy) { leaveEdit() }
                 }) {
                     GlassCircle(PdfIcons.Undo, enabled = ui.model.canUndo && !busy) { ui.selected = null; ui.model.undo() }
@@ -603,10 +612,38 @@ fun PdfViewer(startUri: Uri, startPath: String?, onClose: () -> Unit) {
                     GlassPill("Save", color = c.accent, enabled = ui.model.dirty && !busy) { save(false) }
                 }
             } else {
-                ScreenTopBar(title, true, onBack = onClose) {
+                ScreenTopBar(title, true, background = viewerBackground(), onBack = onClose) {
                     if (doc != null) GlassCircle(IosIcons.Pencil) { enterEdit() }
                     GlassCircle(IosIcons.Share) { share() }
                     GlassCircle(IosIcons.More) { openElsewhere() }
+                }
+            }
+        }
+
+        // Pages | Scroll switch under the top bar.
+        val dd = doc
+        if (dd != null && dd.count > 1 && !ui.editing) {
+            AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+                val statusDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+                Box(Modifier.fillMaxWidth().padding(top = statusDp + 68.dp), contentAlignment = Alignment.TopCenter) {
+                    Row(Modifier.clip(RoundedCornerShape(50)).background(if (c.dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)).padding(3.dp)) {
+                        listOf(true to "Pages", false to "Scroll").forEach { (pages, label) ->
+                            val on = pagesMode == pages
+                            Text(
+                                label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on) Color.White else c.label,
+                                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) systemAccent() else Color.Transparent)
+                                    .tap {
+                                        if (pagesMode != pages) {
+                                            val at = if (pagesMode) pager.currentPage else list.firstVisibleItemIndex
+                                            pagesMode = pages
+                                            viewPrefs.edit().putBoolean("pdfPages", pages).apply()
+                                            scope.launch { if (pages) pager.scrollToPage(at) else list.scrollToItem(at) }
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -933,4 +970,100 @@ private fun exportSignature(strokes: List<List<Offset>>, ink: Float): Bitmap {
         cv.drawPath(path, p)
     }
     return bmp
+}
+
+
+/** One page at a time: swipe between pages, pinch or double-tap to zoom, thumbnails along the bottom. */
+@Composable
+private fun PdfPager(
+    d: PdfDoc, pager: androidx.compose.foundation.pager.PagerState, topPad: androidx.compose.ui.unit.Dp,
+    ui: PdfEditorUi, session: PdfSession?, onTap: () -> Unit,
+) {
+    val c = LocalIos.current
+    val scope = rememberCoroutineScope()
+    val strip = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(pager.currentPage) { strip.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0)) }
+    val thumbs = remember(d) { androidx.collection.LruCache<Int, Bitmap>(80) }
+    Column(Modifier.fillMaxSize().padding(top = topPad)) {
+        var zoomed by remember { mutableStateOf(false) }
+        androidx.compose.foundation.pager.HorizontalPager(
+            state = pager,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            pageSpacing = 16.dp,
+            beyondViewportPageCount = 1,
+            userScrollEnabled = !zoomed,
+        ) { i ->
+            var zoom by remember { mutableStateOf(1f) }
+            var off by remember { mutableStateOf(Offset.Zero) }
+            LaunchedEffect(pager.currentPage) { if (pager.currentPage != i) { zoom = 1f; off = Offset.Zero } }
+            LaunchedEffect(zoom, pager.currentPage) { if (pager.currentPage == i) zoomed = zoom > 1.01f }
+            BoxWithConstraints(
+                Modifier.fillMaxSize()
+                    .pointerInput(i) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val ev = awaitPointerEvent()
+                                val n = ev.changes.count { it.pressed }
+                                if (n >= 2 || zoom > 1.01f) {
+                                    zoom = (zoom * ev.calculateZoom()).coerceIn(1f, 5f)
+                                    val maxX = size.width * (zoom - 1f) / 2f
+                                    val maxY = size.height * (zoom - 1f) / 2f
+                                    val o = off + ev.calculatePan()
+                                    off = Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
+                                    if (zoom <= 1.01f) { zoom = 1f; off = Offset.Zero }
+                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            } while (ev.changes.any { it.pressed })
+                        }
+                    }
+                    .pointerInput(i) {
+                        detectTapGestures(
+                            onTap = { onTap() },
+                            onDoubleTap = { p ->
+                                if (zoom > 1.01f) { zoom = 1f; off = Offset.Zero }
+                                else { zoom = 2.5f; off = Offset((size.width / 2f - p.x) * 1.5f, (size.height / 2f - p.y) * 1.5f) }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val (pw, ph) = d.sizes[i]
+                val r = pw / ph
+                val boxW = maxWidth - 8.dp
+                val boxH = maxHeight - 8.dp
+                val w = if (boxW / boxH > r) boxH * r else boxW
+                Box(
+                    Modifier.size(w, w / r).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = off.x; translationY = off.y },
+                ) {
+                    val baseW = with(LocalDensity.current) { (w.toPx()).toInt().coerceIn(200, 1600) }
+                    PdfPage(d, i, baseW, zoom, ui, session)
+                }
+            }
+        }
+        Text(
+            "${pager.currentPage + 1} / ${d.count}", color = c.secondary, fontSize = 13.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp),
+        )
+        androidx.compose.foundation.lazy.LazyRow(
+            state = strip,
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(d.count, key = { "t$it" }) { i ->
+                val (pw, ph) = d.sizes[i]
+                val on = i == pager.currentPage
+                var bmp by remember(d, i) { mutableStateOf(thumbs.get(i)) }
+                LaunchedEffect(d, i) { if (bmp == null) d.render(i, 180)?.let { thumbs.put(i, it); bmp = it } }
+                Box(
+                    Modifier.height(64.dp).aspectRatio(pw / ph).clip(RoundedCornerShape(3.dp)).background(Color.White)
+                        .border(if (on) 2.dp else 0.5.dp, if (on) systemAccent() else c.separator, RoundedCornerShape(3.dp))
+                        .tap { scope.launch { pager.animateScrollToPage(i) } },
+                ) {
+                    bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+                }
+            }
+        }
+    }
 }

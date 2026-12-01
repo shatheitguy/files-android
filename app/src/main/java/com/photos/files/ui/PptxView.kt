@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -60,6 +62,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -389,36 +398,151 @@ fun PptxView(deck0: PDeck, pkg: Pkg, host: OfficeHost) {
 
     if (deck.slides.isEmpty() && !editing) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("This presentation has no slides.", color = c.secondary, fontSize = 17.sp) }
-        ScreenTopBar(host.title, true, onBack = host.onClose)
+        ScreenTopBar(host.title, true, background = viewerBackground(), onBack = host.onClose)
         return
     }
 
     val statusTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
 
     if (!editing) {
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = statusTop + 72.dp, bottom = 40.dp, start = 14.dp, end = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            itemsIndexed(deck.slides, key = { i, _ -> i }) { i, s ->
-                Column {
-                    SlideView(
-                        s, deck, pkg,
-                        Modifier.fillMaxWidth().aspectRatio(ratio).shadow(3.dp, RoundedCornerShape(4.dp))
-                            .graphicsLayer { alpha = if (s.hidden) 0.5f else 1f }
-                            .pointerInput(i) { detectTapGestures(onDoubleTap = { presenting = i }) },
-                    )
-                    Text("${i + 1}", color = c.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+        // Two ways to read: one slide at a time (swipe, with a thumbnail strip) or all slides in a scroll.
+        val prefs = remember { ctx.getSharedPreferences("office", android.content.Context.MODE_PRIVATE) }
+        var bySlide by remember { mutableStateOf(prefs.getBoolean("pptSlides", true)) }
+        val pager = androidx.compose.foundation.pager.rememberPagerState { deck.slides.size }
+        val strip = rememberLazyListState()
+        fun current() = (if (bySlide) pager.currentPage else list.firstVisibleItemIndex).coerceIn(0, deck.slides.lastIndex)
+        fun switchTo(slides: Boolean) {
+            if (slides == bySlide) return
+            val at = current()
+            bySlide = slides
+            prefs.edit().putBoolean("pptSlides", slides).apply()
+            scope.launch { if (slides) pager.scrollToPage(at) else list.scrollToItem(at) }
+        }
+        LaunchedEffect(pager.currentPage, bySlide) {
+            if (bySlide) strip.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0))
+        }
+        val conf = androidx.compose.ui.platform.LocalConfiguration.current
+        val landscape = conf.screenWidthDp > conf.screenHeightDp
+        // In landscape a whole slide fits on screen: its width is limited by the screen height.
+        val maxSlideW = ((conf.screenHeightDp.dp - statusTop - 140.dp).coerceAtLeast(120.dp)) * ratio
+        var zoomed by remember { mutableStateOf(false) }
+        if (bySlide) {
+            Column(Modifier.fillMaxSize().padding(top = statusTop + 112.dp)) {
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    pageSpacing = 16.dp,
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = !zoomed,
+                ) { i ->
+                    val s = deck.slides[i]
+                    // Pinch or double-tap to zoom; drag to look around while zoomed.
+                    var zoom by remember { mutableStateOf(1f) }
+                    var off by remember { mutableStateOf(Offset.Zero) }
+                    LaunchedEffect(pager.currentPage) { if (pager.currentPage != i) { zoom = 1f; off = Offset.Zero } }
+                    LaunchedEffect(zoom, pager.currentPage) { if (pager.currentPage == i) zoomed = zoom > 1.01f }
+                    BoxWithConstraints(
+                        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp)
+                            .pointerInput(i) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2 || zoom > 1.01f) {
+                                            zoom = (zoom * ev.calculateZoom()).coerceIn(1f, 5f)
+                                            val mx = size.width * (zoom - 1f) / 2f
+                                            val my = size.height * (zoom - 1f) / 2f
+                                            val o = off + ev.calculatePan()
+                                            off = Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+                                            if (zoom <= 1.01f) { zoom = 1f; off = Offset.Zero }
+                                            ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                    } while (ev.changes.any { it.pressed })
+                                }
+                            }
+                            .pointerInput(i) {
+                                detectTapGestures(onDoubleTap = { p ->
+                                    if (zoom > 1.01f) { zoom = 1f; off = Offset.Zero }
+                                    else { zoom = 2.5f; off = Offset((size.width / 2f - p.x) * 1.5f, (size.height / 2f - p.y) * 1.5f) }
+                                })
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
+                        SlideView(
+                            s, deck, pkg,
+                            Modifier.size(w, w / ratio).graphicsLayer {
+                                scaleX = zoom; scaleY = zoom; translationX = off.x; translationY = off.y
+                                alpha = if (s.hidden) 0.5f else 1f
+                            }.shadow(3.dp, RoundedCornerShape(4.dp)),
+                        )
+                    }
+                }
+                Text(
+                    "${pager.currentPage + 1} / ${deck.slides.size}", color = c.secondary, fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp),
+                )
+                // Thumbnails of every slide; tap one to go there (portrait only, so landscape slides stay big).
+                if (!landscape) androidx.compose.foundation.lazy.LazyRow(
+                    state = strip,
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(deck.slides, key = { i, _ -> "t$i" }) { i, s ->
+                        val on = i == pager.currentPage
+                        Box(
+                            Modifier.width(86.dp).aspectRatio(ratio).clip(RoundedCornerShape(4.dp))
+                                .border(if (on) 2.dp else 0.5.dp, if (on) systemAccent() else c.separator, RoundedCornerShape(4.dp))
+                                .graphicsLayer { alpha = if (s.hidden) 0.5f else 1f }
+                                .tap { scope.launch { pager.animateScrollToPage(i) } },
+                        ) {
+                            SlideView(s, deck, pkg, Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = statusTop + 112.dp, bottom = 40.dp, start = 14.dp, end = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                itemsIndexed(deck.slides, key = { i, _ -> i }) { i, s ->
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        SlideView(
+                            s, deck, pkg,
+                            Modifier.widthIn(max = maxSlideW).fillMaxWidth().aspectRatio(ratio).shadow(3.dp, RoundedCornerShape(4.dp))
+                                .graphicsLayer { alpha = if (s.hidden) 0.5f else 1f }
+                                .pointerInput(i) { detectTapGestures(onDoubleTap = { presenting = i }) },
+                        )
+                        Text("${i + 1}", color = c.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+                    }
                 }
             }
         }
-        ScreenTopBar(host.title, true, onBack = host.onClose) {
-            GlassCircle(IosIcons.Play) { presenting = list.firstVisibleItemIndex }
-            GlassCircle(IosIcons.Pencil) { ed.goTo(list.firstVisibleItemIndex.coerceIn(0, deck.slides.lastIndex)); editing = true }
+        ScreenTopBar(host.title, true, background = viewerBackground(), onBack = host.onClose) {
+            GlassCircle(IosIcons.Play) { presenting = current() }
+            GlassCircle(IosIcons.Pencil) { ed.goTo(current()); editing = true }
             GlassCircle(IosIcons.Share) { host.share() }
             GlassCircle(IosIcons.More) { host.openElsewhere() }
+        }
+        // Slides | Scroll switch under the top bar.
+        Box(Modifier.fillMaxWidth().padding(top = statusTop + 68.dp), contentAlignment = Alignment.TopCenter) {
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).background(if (c.dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)).padding(3.dp),
+            ) {
+                listOf(true to "Slides", false to "Scroll").forEach { (slides, label) ->
+                    val on = bySlide == slides
+                    Text(
+                        label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (on) Color.White else c.label,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) systemAccent() else Color.Transparent)
+                            .tap { switchTo(slides) }.padding(horizontal = 18.dp, vertical = 6.dp),
+                    )
+                }
+            }
         }
     } else {
         @Suppress("UNUSED_EXPRESSION") ed.tick
@@ -924,7 +1048,22 @@ private fun TextBody(t: PText, scale: Float, density: Density) {
         Modifier.fillMaxSize().padding(start = px(t.insets[0]), top = px(t.insets[1]), end = px(t.insets[2]), bottom = px(t.insets[3])),
     ) {
         val align = when (t.anchor) { 1 -> Alignment.Center; 2 -> Alignment.BottomCenter; else -> Alignment.TopCenter }
-        Column(Modifier.fillMaxWidth().wrapContentHeight(align = when (t.anchor) { 1 -> Alignment.CenterVertically; 2 -> Alignment.Bottom; else -> Alignment.Top }, unbounded = true).align(align)) {
+        // Text that comes out taller than its box (wider phone fonts) shrinks to fit, like PowerPoint's autofit.
+        val centred = t.paras.firstOrNull()?.align == 1
+        Column(Modifier.fillMaxWidth().layout { m, cons ->
+            val p = m.measure(cons.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+            val bounded = cons.hasBoundedHeight
+            val h = if (bounded) cons.maxHeight else p.height
+            val k = if (bounded && p.height > h && h > 0) (h.toFloat() / p.height).coerceAtLeast(0.35f) else 1f
+            val shown = (p.height * k).toInt()
+            val y = when (t.anchor) { 1 -> (h - shown) / 2; 2 -> h - shown; else -> 0 }
+            layout(cons.maxWidth, h) {
+                p.placeWithLayer(0, y) {
+                    scaleX = k; scaleY = k
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (centred) 0.5f else 0f, 0f)
+                }
+            }
+        }) {
             for (p in t.paras) {
                 val text = paraText(p, scale, density)
                 val empty = text.isEmpty()
