@@ -5,7 +5,7 @@
 # Files for Android
 
 **Files. Now on Android.**<br>
-Browse every folder, USB drive, network share and cloud drive on your phone — with the calm, familiar feel of the iPhone Files app.
+Browse every folder, USB drive, network share and cloud drive on your phone, open and edit Word, Excel, PowerPoint and PDF files, and free up space with Yeet — with the calm, familiar feel of the iPhone Files app.
 
 [![Latest release](https://img.shields.io/github/v/release/shatheitguy/files-android?style=for-the-badge&label=Download&color=ff5e7e)](https://github.com/shatheitguy/files-android/releases/latest)
 [![Website](https://img.shields.io/badge/Website-visit-8a5cff?style=for-the-badge)](https://shatheitguy.github.io/files-android/)
@@ -26,9 +26,10 @@ Browse every folder, USB drive, network share and cloud drive on your phone — 
 
 **Every file, beautifully organized.** Designed to feel instantly familiar, built natively for Android.
 
-### 🗂️ Browse, Recents and Search
+### 🗂️ Home, Browse and Search
 _The floating tab bar you can slide your finger across._
 
+- Home: recent files and categories (Downloads, Images, Videos, Audio, Documents, Apps, Archives)
 - On My Phone, SD card and USB drives (shown when plugged in)
 - Your cloud storage apps, shown only when installed
 - Move Locations up or down with Edit
@@ -36,14 +37,31 @@ _The floating tab bar you can slide your finger across._
 - Icons or List, sort by Name, Kind, Date or Size
 - Aspect-ratio thumbnails for photos, videos, PDFs and apps
 
+### ✨ Yeet: free up space
+_Your storage at a glance, and the junk to clear out._
+
+- Storage chart for your phone, SD card and USB drives
+- Junk files, duplicates (the best copy is always kept), large files
+- Old screenshots, old downloads, app installers, old WhatsApp and Telegram media
+- Sweep to scan again; what you remove goes to Recently Deleted
+
+### 📝 Word, Excel, PowerPoint and PDF
+_Open and edit documents right in Files._
+
+- Word: fonts, styles, lists, tables, pictures, find and replace
+- Excel: formulas, formatting, borders, merge, sort, insert rows and columns
+- PowerPoint: text, shapes, pictures, slides, present full screen
+- PDF: highlight, draw, notes, edit text, pages, fill and sign, redact
+
 ### 📁 Organize anything
 _Long-press for the menu you expect._
 
-- Swipe across files to select many at once
-- Rename, Duplicate, Copy, Move — with live progress
+- Drag over files to select many at once
+- Rename, Duplicate, Copy, Move — with live progress, also to servers and cloud apps
 - Compress and uncompress ZIP files
+- Picture tools: details, remove metadata, compress, resize, convert
 - Recently Deleted keeps files for 30 days
-- Remembers the folder you were in, even after closing
+- Files shows up when another app asks you to choose a file
 
 ### 🌐 Connect to Server & Scan
 _From the ••• menu on Browse, just like iPhone._
@@ -55,7 +73,7 @@ _From the ••• menu on Browse, just like iPhone._
 ### 📱 Made for tablets too
 _An iPad-style sidebar beside your files on big screens._
 
-- Recents, Locations, Shared, Favorites and Tags
+- Home, Yeet, Locations, Shared, Favorites and Tags
 - “On My Tablet”, and Move / Copy as a centered sheet
 
 ### ⬇️ Updates built in
@@ -63,7 +81,7 @@ _Files tells you when a new version is out._
 
 - Download with a live progress ring
 - Install straight from the app
-- Glass menus and buttons, light or dark
+- Glass menus and buttons, light or dark, in your phone's accent colour
 
 ## 🤝 Two apps that feel like one.
 
@@ -73,7 +91,7 @@ Open a picture in Files and it opens in Photos, so you can swipe through the who
 
 ## 🔒 Privacy
 
-No accounts, no ads, no analytics. Files only uses the internet to reach the servers you add and to check GitHub for new versions. Cloud storage opens in its own app, and saved server passwords stay in the app's private storage.
+No accounts, no ads, no analytics. Files only uses the internet to reach the servers you add and to check GitHub for new versions. Cloud storage opens in its own app, and saved server passwords stay in the app's private storage. Lock Files with your fingerprint, face or PIN, and pictures you share go without their location.
 
 ## 📥 Install
 
@@ -104,15 +122,27 @@ The APK is written to `app/build/outputs/apk/release/app-release.apk`.
 app/src/main/java/com/photos/files/
 ├── MainActivity.kt          Entry point, watches for USB drives
 ├── SaveActivity.kt          "Save to Files" from the share sheet
+├── PickActivity.kt          Choosing a file for another app
+├── PdfActivity.kt           PDF viewer and editor
+├── OfficeActivity.kt        Word, Excel and PowerPoint
+├── AppLock.kt               App Lock with the phone's fingerprint, face or PIN
 ├── data/
-│   ├── FileStore.kt         Listing, sorting, recents, trash, zip, volumes
+│   ├── FileStore.kt         Listing, sorting, recents, categories, trash, zip, volumes
+│   ├── Cleaner.kt           Yeet: junk, duplicates, large and old files
+│   ├── PdfEdit.kt, PdfWrite.kt   PDF comments, text, pages, forms, redaction
+│   ├── Docx.kt, Xlsx.kt, Pptx.kt Word, Excel and PowerPoint reading and saving
+│   ├── ImageTools.kt        Picture details, remove metadata, compress, resize, convert
 │   ├── Smb.kt               SMB servers and shares
 │   ├── Cloud.kt             Cloud drive apps on the phone
 │   └── Thumbs.kt            Thumbnails for photos, videos, PDFs and APKs
 └── ui/
     ├── Root.kt              Navigation, sheets, dialogs, progress pill
+    ├── Home.kt              Home: recent files and categories
+    ├── Clean.kt             Yeet tab: storage chart and clean-up
     ├── Screens.kt           Browse, Recents, Folder, Tags, Trash, Search
     ├── Collection.kt        File grid / list, selection, menus
+    ├── PdfViewer.kt, PdfEditUi.kt, PdfPages.kt   PDF screens
+    ├── DocxView.kt, XlsxView.kt, PptxView.kt, OfficeRibbon.kt   Office screens
     ├── SmbScreen.kt         Server browser
     ├── Locations.kt         Locations order and cloud drives
     ├── FilesTablet.kt       iPad-style sidebar and pane
