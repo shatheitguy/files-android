@@ -54,11 +54,21 @@ class PopupItem(
     val label: String,
     val icon: ImageVector? = null,
     val destructive: Boolean = false,
-    /** Starts a new group (drawn with a thick separator above it). */
+    /** Starts a new group (a thin line above it, like iOS). */
     val group: Boolean = false,
     val checked: Boolean = false,
     val run: () -> Unit,
-)
+) {
+    /** A small grey title above this item that starts a section, like "Filter By". */
+    var header: String? = null
+    /** A letter in a rounded box instead of an icon, like iOS's P / S filters. */
+    var badge: String? = null
+    var enabled: Boolean = true
+}
+
+fun PopupItem.header(h: String) = apply { header = h }
+fun PopupItem.badge(b: String) = apply { badge = b }
+fun PopupItem.enabled(on: Boolean) = apply { enabled = on }
 
 /** The popup covers the whole window; the menu is placed inside it next to the anchor. */
 private object WholeWindow : PopupPositionProvider {
@@ -87,12 +97,12 @@ fun IosPopupMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<PopupItem
     if (!visible.currentState && !visible.targetState) return
     val c = LocalIos.current
     val d = LocalDensity.current
-    val bg = if (c.dark) Color(0xF52A2A2D) else Color(0xFAFFFFFF)
-    val edge = if (c.dark) Color(0x26FFFFFF) else Color(0x14000000)
-    val band = if (c.dark) Color(0x14FFFFFF) else Color(0x0F000000)
-    val line = if (c.dark) Color(0x1FFFFFFF) else Color(0x14000000)
-    val shape = RoundedCornerShape(24.dp)
+    val bg = if (c.dark) Color(0xF5262628) else Color(0xFAFAFAFA)
+    val edge = if (c.dark) Color(0x2EFFFFFF) else Color(0x14000000)
+    val line = if (c.dark) Color(0x24FFFFFF) else Color(0x1A000000)
+    val shape = RoundedCornerShape(30.dp)
     val anyChecked = items.any { it.checked }
+    val anyIcon = items.any { it.icon != null || it.badge != null }
 
     Popup(popupPositionProvider = WholeWindow, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         var origin by remember { mutableStateOf<Offset?>(null) }
@@ -164,31 +174,47 @@ fun IosPopupMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<PopupItem
                     exit = fadeOut(tween(110)) + scaleOut(tween(130), targetScale = 0.9f, transformOrigin = TransformOrigin(originX, originY)),
                 ) {
                     Column(
-                        Modifier.width(252.dp)
-                            .shadow(22.dp, shape, clip = false)
-                            .clip(shape).background(bg).border(0.5.dp, edge, shape)
+                        Modifier.width(270.dp)
+                            .shadow(26.dp, shape, clip = false)
+                            .clip(shape).background(bg).border(0.6.dp, edge, shape)
                             .pointerInput(Unit) { detectTapGestures { } } // taps on the menu's padding don't close it
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 10.dp)
                             .heightIn(max = maxH).verticalScroll(rememberScrollState()),
                     ) {
+                        // Where labels start, so headers and lines line up with them.
+                        val lead = 20.dp + (if (anyChecked) 26.dp else 0.dp) + (if (anyIcon) 38.dp else 0.dp)
                         items.forEachIndexed { i, it ->
-                            if (i > 0) {
-                                if (it.group) Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(6.dp).background(band))
-                                else Box(Modifier.padding(start = if (anyChecked) 40.dp else 16.dp).fillMaxWidth().height(0.5.dp).background(line))
+                            if (i > 0 && (it.group || it.header != null)) {
+                                Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).fillMaxWidth().height(0.6.dp).background(line))
                             }
-                            val col = if (it.destructive) c.red else c.label
+                            it.header?.let { h ->
+                                Text(
+                                    h, fontSize = 15.sp, color = c.secondary, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                    modifier = Modifier.padding(start = lead, end = 20.dp, top = 4.dp, bottom = 4.dp),
+                                )
+                            }
+                            val col = when {
+                                !it.enabled -> c.tertiary
+                                it.destructive -> c.red
+                                else -> c.label
+                            }
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 46.dp).tap { onDismiss(); it.run() }.padding(horizontal = 16.dp, vertical = 10.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .tap(enabled = it.enabled) { onDismiss(); it.run() }
+                                    .padding(start = 20.dp, end = 20.dp, top = 9.dp, bottom = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (anyChecked) Box(Modifier.width(24.dp)) {
-                                    if (it.checked) Text("✓", fontSize = 16.sp, color = c.label)
+                                if (anyChecked) Box(Modifier.width(26.dp)) {
+                                    if (it.checked) Text("✓", fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = c.label)
                                 }
-                                Text(it.label, fontSize = 16.sp, color = col, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (it.icon != null) {
-                                    Spacer(Modifier.width(10.dp))
-                                    Icon(it.icon, null, tint = col, modifier = Modifier.size(20.dp))
+                                if (anyIcon) {
+                                    Box(Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
+                                        val b = it.badge
+                                        if (b != null) LetterBadge(b, col)
+                                        else if (it.icon != null) Icon(it.icon, null, tint = col, modifier = Modifier.size(23.dp))
+                                    }
                                 }
+                                Text(it.label, fontSize = 17.sp, color = col, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -196,4 +222,13 @@ fun IosPopupMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<PopupItem
             }
         }
     }
+}
+
+/** A letter in a rounded outline, like iOS's P (Primary) and S (Secondary). */
+@Composable
+fun LetterBadge(letter: String, color: Color, size: androidx.compose.ui.unit.Dp = 22.dp) {
+    Box(
+        Modifier.size(size).border(1.6.dp, color, RoundedCornerShape(size * 0.24f)),
+        contentAlignment = Alignment.Center,
+    ) { Text(letter, fontSize = (size.value * 0.6f).sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = color, lineHeight = (size.value * 0.6f).sp) }
 }

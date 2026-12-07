@@ -370,11 +370,14 @@ class UpdateCenter(private val ctx: Context, private val scope: CoroutineScope) 
             ready.remove(pkg)
         }
         progress[pkg] = 0f
+        val appName = Updater.assetName(pkg).removeSuffix(".apk")
+        islandUpdate(ctx, appName, 0f)
         scope.launch {
-            runCatching { Updater.download(ctx, asset, Updater.assetName(pkg)) { progress[pkg] = it } }
+            runCatching { Updater.download(ctx, asset, Updater.assetName(pkg)) { progress[pkg] = it; islandUpdate(ctx, appName, it) } }
                 .onSuccess { ready[pkg] = it; progress[pkg] = 1f; kotlinx.coroutines.delay(350); Updater.install(ctx, it) }
                 .onFailure { Toast.makeText(ctx, Updater.friendly(it).message ?: "Download failed.", Toast.LENGTH_LONG).show() }
             progress.remove(pkg)
+            islandUpdate(ctx, appName, null)
         }
     }
 }

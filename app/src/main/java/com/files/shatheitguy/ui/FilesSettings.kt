@@ -116,6 +116,9 @@ fun FilesSettingsScreen(about: Boolean) {
         item { SettingsGroup(header = "Appearance") { AppearanceRow(prefs) } }
         item {
             SettingsGroup(header = "Browsing") {
+                val islandCtx = androidx.compose.ui.platform.LocalContext.current
+                var island by remember { mutableStateOf(Island.enabled(islandCtx) && Island.allowed(islandCtx)) }
+                SettingsToggle("Camera Island", island) { Island.setEnabled(islandCtx, it); island = it }
                 SettingsToggle("Show Hidden Files", store.showHidden) { store.toggleHidden() }
                 SettingsToggle("Show as List", store.listView) { store.toggleListView() }
                 SettingsToggle("Aspect Ratio Thumbnails", prefs.flag(FilesPrefKeys.AspectThumbs, true), last = true) {

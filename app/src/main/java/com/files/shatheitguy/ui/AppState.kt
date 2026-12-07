@@ -75,7 +75,9 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
 
     private fun <T> withProgress(working: String, done: (T) -> String, block: suspend () -> Result<T>, after: (T) -> Unit = {}) {
         val t = Transfer(working, "")
-        transfer = t
+        // In the camera island when it's on; the pill at the top of Files otherwise.
+        val inIsland = islandWorking(ctx, working.substringBefore(' ').trimEnd('…'), working)
+        transfer = if (inIsland) null else t
         scope.launch {
             val started = System.currentTimeMillis()
             val r = block()
@@ -84,9 +86,12 @@ class AppState(private val ctx: Context, val store: FileStore, private val scope
             if (left > 0) kotlinx.coroutines.delay(left)
             r.onSuccess { v ->
                 after(v)
-                transfer = Transfer(working, done(v)).also { it.finished = true }
+                val msg = done(v)
+                if (inIsland) islandDone(ctx, msg.substringBefore(' '), msg)
+                else transfer = Transfer(working, msg).also { it.finished = true }
             }.onFailure {
                 transfer = null
+                if (inIsland) islandDone(ctx, "Failed", it.message ?: "Something went wrong.", ok = false)
                 toast(it.message ?: "Something went wrong.")
             }
             kotlinx.coroutines.delay(1300)
