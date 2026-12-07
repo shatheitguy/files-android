@@ -139,7 +139,8 @@ fun FilesRoot(store: FileStore) {
                         if (e.route !is Route.Picker) RouteHost(e)
                     }
                 }
-                if (!app.selecting && app.top !is Route.Settings && app.top !is Route.CleanReview) {
+                // Viewers fill the screen, so the tab bar steps aside there too.
+                if (!app.selecting && app.top !is Route.Settings && app.top !is Route.CleanReview && app.top !is Route.QuickLook) {
                     FloatingTabBar(app.tab, { app.selectTab(it) }, Modifier.align(Alignment.BottomCenter))
                 }
             }
@@ -260,7 +261,7 @@ private fun TransferPill(modifier: Modifier) {
                 }
             }
             Spacer(Modifier.width(10.dp))
-            Text(if (shown.finished) shown.done else shown.working, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.label, maxLines = 1)
+            Text(if (shown.finished) shown.done else shown.working, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
         }
     }
 }
