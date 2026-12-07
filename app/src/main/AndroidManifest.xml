@@ -7,13 +7,17 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Removing the old Files app (com.photos.files) after moving to this one. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Used for Connect to Server (SMB) and for checking GitHub for app updates. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <queries>
-        <package android:name="com.photos.gallery" />
+        <package android:name="com.photos.shatheitguy" />
+        <!-- The old Files app, to finish moving to this one. -->
+        <package android:name="com.photos.files" />
         <!-- Cloud drives (Nextcloud, OneDrive, Google Drive…) shown under Locations. -->
         <intent>
             <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
@@ -129,7 +133,7 @@
         </activity>
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.photos.files.provider"
+            android:authorities="com.files.shatheitguy.provider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
